@@ -19,6 +19,12 @@ final class ShellAliasesViewModel {
     /// Snapshot of aliases at last save/load, for dirty tracking
     private var savedSnapshot: [ShellAlias] = []
 
+    private let configFiles: [String]
+
+    init(files: [String] = ShellConfigParser.defaultFiles) {
+        configFiles = files
+    }
+
     // MARK: - Computed
 
     var filteredAliases: [ShellAlias] {
@@ -42,7 +48,7 @@ final class ShellAliasesViewModel {
         errorMessage = nil
 
         do {
-            let config = try ShellConfigParser.parse()
+            let config = try ShellConfigParser.parse(files: configFiles)
             aliases = config.aliases
             rawLines = config.rawLines
             savedSnapshot = aliases
@@ -63,8 +69,10 @@ final class ShellAliasesViewModel {
             // Group aliases by source file for targeted writes
             let aliasesByFile = Dictionary(grouping: aliases, by: \.sourceFile)
 
-            for (file, fileAliases) in aliasesByFile {
-                guard var lines = rawLines[file] else { continue }
+            let sourceFiles = Set(aliasesByFile.keys).union(savedSnapshot.map(\.sourceFile))
+            for file in sourceFiles.sorted() {
+                let fileAliases = aliasesByFile[file] ?? []
+                var lines = try rawLines[file] ?? FileIOService.readLinesIfPresent(at: file)
 
                 // Build modifications in reverse line-number order to preserve indices
                 var modifications: [ShellConfigWriter.Modification] = []
@@ -109,24 +117,6 @@ final class ShellAliasesViewModel {
                 try ShellConfigWriter.writeLines(lines, to: file)
             }
 
-            // Handle new aliases targeting the default file
-            let savedIDs = Set(savedSnapshot.map(\.id))
-            let newDefaultAliases = aliases.filter {
-                !savedIDs.contains($0.id) && aliasesByFile[$0.sourceFile] == nil
-            }
-            if !newDefaultAliases.isEmpty {
-                let defaultFile = "~/.zshrc"
-                var lines = rawLines[defaultFile] ?? (try? FileIOService.readLines(at: defaultFile)) ?? []
-                for alias in newDefaultAliases {
-                    lines.append(ShellConfigWriter.generateAliasLine(
-                        name: alias.name,
-                        expansion: alias.expansion,
-                        enabled: alias.isEnabled
-                    ))
-                }
-                try ShellConfigWriter.writeLines(lines, to: defaultFile)
-            }
-
             // Reload to get fresh line numbers
             load()
         } catch {
@@ -136,15 +126,15 @@ final class ShellAliasesViewModel {
 
     // MARK: - CRUD
 
-    func add(name: String, expansion: String) {
-        let category = AliasCategory.infer(from: name, expansion: expansion)
+    func add(name: String, expansion: String, category: AliasCategory? = nil, isEnabled: Bool = true) {
+        let category = category ?? AliasCategory.infer(from: name, expansion: expansion)
         let alias = ShellAlias(
             name: name,
             expansion: expansion,
-            sourceFile: "~/.zshrc",
+            sourceFile: configFiles.first ?? "~/.zshrc",
             lineNumber: 0, // will be assigned on save
             category: category,
-            isEnabled: true
+            isEnabled: isEnabled
         )
         aliases.append(alias)
         markDirty()

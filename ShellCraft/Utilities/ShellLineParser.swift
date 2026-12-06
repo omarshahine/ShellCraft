@@ -96,12 +96,63 @@ struct ShellLineParser {
         }
 
         guard let match = candidate.prefixMatch(of: sourcePattern) else { return nil }
-        var path = unquote(String(match.1))
-        // Resolve common shell variables
-        path = path
-            .replacingOccurrences(of: "${HOME}", with: NSHomeDirectory())
-            .replacingOccurrences(of: "$HOME", with: NSHomeDirectory())
-        return path.expandingTildeInPath
+        guard let path = firstShellWord(String(match.1)) else { return nil }
+        return path.expandingHomeVariable.expandingTildeInPath
+    }
+
+    /// Decode one word without interpreting or executing shell substitutions.
+    private static func firstShellWord(_ text: String) -> String? {
+        var word = ""
+        var quote: Character?
+        var escaped = false
+        var started = false
+        for character in text {
+            if escaped {
+                word.append(character)
+                escaped = false
+                started = true
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if let current = quote {
+                if character == current { quote = nil } else { word.append(character) }
+                started = true
+            } else if character == "'" || character == "\"" {
+                quote = character
+                started = true
+            } else if character.isWhitespace || ";&|<>".contains(character) || (character == "#" && !started) {
+                break
+            } else {
+                word.append(character)
+                started = true
+            }
+        }
+        return quote == nil && !escaped && !word.isEmpty ? word : nil
+    }
+
+    /// Use the shell's syntax checker to locate a complete function block.
+    /// Input is a file, never a command argument, and -n never executes it.
+    static func functionEnd(in lines: [String], startingAt start: Int) -> Int? {
+        guard lines.indices.contains(start), parseFunctionStart(from: lines[start]) != nil else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-syntax-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return nil }
+        defer { try? FileManager.default.removeItem(at: url) }
+        for end in start..<lines.count {
+            // Only a line containing a closing brace can complete the function.
+            // Let zsh distinguish syntax from quotes, comments and heredoc text.
+            guard lines[end].contains("}") else { continue }
+            do {
+                try (lines[start...end].joined(separator: "\n") + "\n").write(to: url, atomically: false, encoding: .utf8)
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                process.arguments = ["-f", "-n", url.path]
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 { return end }
+            } catch { return nil }
+        }
+        return nil
     }
 
     /// Checks if a value is derived from Keychain

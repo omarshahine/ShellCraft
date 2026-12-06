@@ -13,6 +13,14 @@ struct FileIOService {
         return content.components(separatedBy: "\n")
     }
 
+    static func readLinesIfPresent(at path: String) throws -> [String] {
+        do {
+            return try readLines(at: path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
     /// Atomically writes content to a file (write to temp, then rename)
     static func writeFile(at path: String, content: String, backup: Bool = true) throws {
         // Resolve symlinks so atomic writes target the real file, not the symlink
@@ -43,7 +51,11 @@ struct FileIOService {
         }
 
         // Atomic rename
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+        if FileManager.default.fileExists(atPath: expandedPath) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: tempURL)
+        } else {
+            try FileManager.default.moveItem(at: tempURL, to: url)
+        }
     }
 
     /// Checks if a file exists

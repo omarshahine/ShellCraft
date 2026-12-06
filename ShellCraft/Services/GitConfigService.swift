@@ -28,14 +28,7 @@ struct GitConfigService {
             if let header = parseSectionHeader(trimmed) {
                 // Save previous section if any
                 if let section = currentSection {
-                    // Merge with existing section of same name/subsection for multi-value support
-                    if let existingIndex = sections.firstIndex(where: {
-                        $0.name == section.name && $0.subsection == section.subsection
-                    }) {
-                        sections[existingIndex].entries.append(contentsOf: section.entries)
-                    } else {
-                        sections.append(section)
-                    }
+                    sections.append(section)
                 }
                 currentSection = GitConfigSection(
                     name: header.name,
@@ -53,13 +46,7 @@ struct GitConfigService {
 
         // Don't forget the last section
         if let section = currentSection {
-            if let existingIndex = sections.firstIndex(where: {
-                $0.name == section.name && $0.subsection == section.subsection
-            }) {
-                sections[existingIndex].entries.append(contentsOf: section.entries)
-            } else {
-                sections.append(section)
-            }
+            sections.append(section)
         }
 
         return GitConfig(sections: sections)
@@ -75,18 +62,7 @@ struct GitConfigService {
     static func serialize(config: GitConfig) -> String {
         var lines: [String] = []
 
-        // Group sections by name+subsection to handle multi-value keys properly
-        var seen: Set<String> = []
-
         for section in config.sections {
-            let key = sectionKey(name: section.name, subsection: section.subsection)
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-
-            // Collect all entries for this section (across duplicates)
-            let allEntries = config.sections
-                .filter { $0.name == section.name && $0.subsection == section.subsection }
-                .flatMap(\.entries)
 
             // Add blank line before section (except the first)
             if !lines.isEmpty {
@@ -101,8 +77,8 @@ struct GitConfigService {
             }
 
             // Write entries
-            for entry in allEntries {
-                lines.append("\t\(entry.key) = \(entry.value)")
+            for entry in section.entries {
+                lines.append(entry.isImplicit ? "\t\(entry.key)" : "\t\(entry.key) = \(entry.value)")
             }
         }
 
@@ -147,7 +123,7 @@ struct GitConfigService {
             // Bare key (no value) — treated as key = ""
             let key = line.trimmed
             guard !key.isEmpty else { return nil }
-            return GitConfigEntry(key: key, value: "")
+            return GitConfigEntry(key: key, value: "", isImplicit: true)
         }
 
         let key = String(line[line.startIndex..<equalsIndex]).trimmed

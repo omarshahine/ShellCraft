@@ -50,17 +50,43 @@ The core sections (Aliases, Functions, PATH, Environment, SSH, Secrets) work wit
 
 ### Build & Run
 
+Follow the supported build and launch route in
+[the Xcode workflow guide](Documentation/Development/Xcode-Golden-Path.md).
+For an explicitly authorized CLI-only validation run, chain each step so a
+failed build cannot launch an older app:
+
 ```bash
-xcodegen generate
-xcodebuild -project ShellCraft.xcodeproj -scheme ShellCraft -configuration Debug \
-  -derivedDataPath ~/Library/Developer/Xcode/DerivedData/ShellCraft build
-open ~/Library/Developer/Xcode/DerivedData/ShellCraft/Build/Products/Debug/ShellCraft.app
+xcodegen generate &&
+  xcodebuild -project ShellCraft.xcodeproj -scheme ShellCraft -configuration Debug \
+    -derivedDataPath ~/Library/Developer/Xcode/DerivedData/ShellCraft build &&
+  open ~/Library/Developer/Xcode/DerivedData/ShellCraft/Build/Products/Debug/ShellCraft.app
 ```
 
 XcodeGen automatically fixes the Icon Composer reference before converting the
 project to `ShellCraft.xcodeproj/project.xcproj`. Install Xcode 27.2 or later for
 conversion alongside the pinned 27.1 build toolchain. The finalizer chooses the
 converter per process; it does not change `xcode-select` or `.xcode-version`.
+
+### Regression checks
+
+Run the unit suite and configuration checks from the repository root:
+
+```sh
+xcodebuild test -project ShellCraft.xcodeproj -scheme ShellCraft \
+  -destination 'platform=macOS' -only-testing:ShellCraftTests CODE_SIGNING_ALLOWED=NO
+python3 scripts/test-configuration.py
+bash -n scripts/finalize-project.sh release.sh
+```
+
+The macOS UI tests use synthetic configuration files. Run them with an isolated
+bundle identifier so they do not terminate an installed copy of ShellCraft:
+
+```sh
+xcodebuild test -project ShellCraft.xcodeproj -scheme ShellCraft \
+  -destination 'platform=macOS' -only-testing:ShellCraftUITests \
+  -derivedDataPath /tmp/ShellCraft-sweep-ui \
+  PRODUCT_BUNDLE_IDENTIFIER=com.example.ShellCraftSweep CODE_SIGNING_ALLOWED=NO
+```
 
 ## Architecture
 

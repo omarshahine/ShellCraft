@@ -14,46 +14,29 @@ struct ShellConfigWriter {
     // MARK: - Apply Modifications
 
     /// Applies a batch of modifications to a raw lines array.
-    /// Modifications are sorted and applied in reverse order so that
-    /// line-number shifts from insertions/deletions don't affect earlier entries.
+    /// Indices refer to the original input. Deletion wins over an update;
+    /// insertions follow their original anchor even when that anchor is deleted.
     static func apply(modifications: [Modification], to lines: [String]) -> [String] {
-        var result = lines
-
-        // Sort modifications by their primary line index in descending order
-        // so changes at higher indices are applied first
-        let sorted = modifications.sorted { lhs, rhs in
-            lineIndex(of: lhs) > lineIndex(of: rhs)
-        }
-
-        for modification in sorted {
+        var updates: [Int: String] = [:]
+        var deletions: Set<Int> = []
+        var insertions: [Int: [String]] = [:]
+        var appended: [String] = []
+        for modification in modifications {
             switch modification {
-            case .updateLine(let index, let newContent):
-                guard index >= 0 && index < result.count else { continue }
-                result[index] = newContent
-
+            case .updateLine(let index, let content): updates[index] = content
+            case .deleteLine(let index): deletions.insert(index)
             case .insertAfter(let index, let content):
-                let insertionIndex = min(index + 1, result.count)
-                result.insert(content, at: insertionIndex)
-
-            case .deleteLine(let index):
-                guard index >= 0 && index < result.count else { continue }
-                result.remove(at: index)
-
-            case .appendLine(let content):
-                result.append(content)
+                insertions[max(-1, min(index, lines.count - 1)), default: []].append(content)
+            case .appendLine(let content): appended.append(content)
             }
         }
-
-        return result
-    }
-
-    private static func lineIndex(of modification: Modification) -> Int {
-        switch modification {
-        case .updateLine(let index, _): index
-        case .insertAfter(let index, _): index
-        case .deleteLine(let index): index
-        case .appendLine: Int.max // always last
+        var result = insertions[-1] ?? []
+        for (index, line) in lines.enumerated() {
+            if !deletions.contains(index) { result.append(updates[index] ?? line) }
+            result.append(contentsOf: insertions[index] ?? [])
         }
+        result.append(contentsOf: appended)
+        return result
     }
 
     // MARK: - Line Generation

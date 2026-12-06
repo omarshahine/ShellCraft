@@ -1,6 +1,16 @@
 import Foundation
 
+enum IntegerInputError: Error {
+    case invalid
+}
+
 extension String {
+    func optionalInteger(in range: ClosedRange<Int>) throws -> Int? {
+        let input = trimmed
+        if input.isEmpty { return nil }
+        guard let value = Int(input), range.contains(value) else { throw IntegerInputError.invalid }
+        return value
+    }
     /// Expands ~ to the user's home directory
     var expandingTildeInPath: String {
         if hasPrefix("~/") {
@@ -41,7 +51,7 @@ extension String {
     /// Replaces the home directory prefix with ~ for display and storage
     var abbreviatingWithTildeInPath: String {
         let home = NSHomeDirectory()
-        if hasPrefix(home) {
+        if self == home || hasPrefix(home + "/") {
             return "~" + dropFirst(home.count)
         }
         return self
@@ -50,5 +60,10 @@ extension String {
     /// Trims whitespace and newlines
     var trimmed: String {
         trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Expand only the complete HOME variable, leaving unsupported names untouched.
+    var expandingHomeVariable: String {
+        replacingOccurrences(of: #"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])"#, with: NSHomeDirectory(), options: .regularExpression)
     }
 }

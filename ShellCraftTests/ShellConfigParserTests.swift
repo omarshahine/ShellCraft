@@ -1,7 +1,261 @@
 import XCTest
 @testable import ShellCraft
 
+private actor SweepSearchFixture {
+    private var pending: [String: CheckedContinuation<[HomebrewPackage], Error>] = [:]
+    private var waiting: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func run(_ query: String) async throws -> [HomebrewPackage] {
+        try await withCheckedThrowingContinuation { continuation in
+            pending[query] = continuation
+            waiting.removeValue(forKey: query)?.resume()
+        }
+    }
+
+    func waitForRequest(_ query: String) async {
+        if pending[query] != nil { return }
+        await withCheckedContinuation { waiting[query] = $0 }
+    }
+
+    func finish(_ query: String) {
+        pending.removeValue(forKey: query)?.resume(returning: [HomebrewPackage(name: query)])
+    }
+}
+
 final class ShellConfigParserTests: XCTestCase {
+
+    private func fixture(_ content: String? = nil) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-test-" + UUID().uuidString)
+        if let content { try content.write(to: url, atomically: true, encoding: .utf8) }
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(atPath: BackupService.backupRoot + "/" + url.lastPathComponent)
+        }
+        return url
+    }
+
+    @MainActor func testAliasSaveCreatesMissingFileAndDeletesLastEntry() throws {
+        let url = try fixture()
+        let model = ShellAliasesViewModel(files: [url.path])
+        model.load()
+        model.add(name: "sample", expansion: "echo sample", category: .network, isEnabled: false)
+        model.aliases[0].sourceFile = url.path
+        XCTAssertEqual(model.aliases[0].category, .network)
+        XCTAssertFalse(model.aliases[0].isEnabled)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("# alias sample="))
+        XCTAssertFalse(model.hasUnsavedChanges)
+        model.delete(try XCTUnwrap(model.aliases.first))
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("alias sample="))
+    }
+
+    @MainActor func testFunctionSaveCreatesMissingFileAndDeletesLastEntry() throws {
+        let url = try fixture()
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        model.add(name: "sample", body: "echo sample")
+        model.functions[0].sourceFile = url.path
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.functions.first?.body, "echo sample")
+        XCTAssertFalse(model.hasUnsavedChanges)
+        model.delete(try XCTUnwrap(model.functions.first))
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("sample()"))
+    }
+
+    @MainActor func testEnvSaveCreatesMissingFileAndDeletesLastEntry() throws {
+        let url = try fixture()
+        let model = EnvVarsViewModel(files: [url.path])
+        model.load()
+        model.add(key: "SAMPLE", value: " sample ")
+        model.variables[0].sourceFile = url.path
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.variables.first?.value, " sample ")
+        XCTAssertFalse(model.hasUnsavedChanges)
+        model.delete(try XCTUnwrap(model.variables.first))
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("SAMPLE="))
+    }
+
+    @MainActor func testFailedSavesRetainDirtyState() throws {
+        let directory = try fixture()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let alias = ShellAliasesViewModel(files: [directory.path])
+        alias.add(name: "sample", expansion: "echo sample")
+        alias.aliases[0].sourceFile = directory.path
+        alias.save()
+        XCTAssertNotNil(alias.errorMessage)
+        XCTAssertTrue(alias.hasUnsavedChanges)
+        let function = ShellFunctionsViewModel(files: [directory.path])
+        function.add(name: "sample", body: "echo sample")
+        function.functions[0].sourceFile = directory.path
+        function.save()
+        XCTAssertNotNil(function.errorMessage)
+        XCTAssertTrue(function.hasUnsavedChanges)
+        let env = EnvVarsViewModel(files: [directory.path])
+        env.add(key: "SAMPLE", value: "sample")
+        env.variables[0].sourceFile = directory.path
+        env.save()
+        XCTAssertNotNil(env.errorMessage)
+        XCTAssertTrue(env.hasUnsavedChanges)
+    }
+
+    @MainActor func testFunctionDeleteAndEditUseOriginalRanges() throws {
+        let url = try fixture("first() {\n  echo first\n}\nsecond() {\n  echo second\n}\n")
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var first = try XCTUnwrap(model.functions.first)
+        first.body = "echo changed"
+        model.update(first)
+        model.delete(model.functions[1])
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.functions.map(\.body), ["echo changed"])
+    }
+
+    func testRapidBackupsAndRestoreOldestAtRetentionLimit() throws {
+        let url = try fixture("original")
+        let root = try fixture()
+        for index in 0..<20 {
+            try "version \(index)".write(to: url, atomically: true, encoding: .utf8)
+            try BackupService.backup(file: url.path, root: root.path)
+        }
+        let directory = root.appendingPathComponent(url.lastPathComponent)
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        XCTAssertEqual(names.count, 20)
+        let oldest = directory.appendingPathComponent(try XCTUnwrap(names.first))
+        let expected = try String(contentsOf: oldest, encoding: .utf8)
+        try BackupService.restore(backup: BackupInfo(path: oldest.path, filename: oldest.lastPathComponent, date: Date(), size: 0), to: url.path, root: root.path)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), expected)
+    }
+
+    @MainActor func testFileWatcherSurvivesAtomicReplacementAndRecreation() async throws {
+        let url = try fixture("first")
+        let watcher = FileWatcher()
+        defer { watcher.stopAll() }
+        watcher.watch(path: url.path)
+        let replaced = expectation(description: "atomic replacement")
+        replaced.assertForOverFulfill = false
+        watcher.onFileChanged = { _ in replaced.fulfill() }
+        try "replacement".write(to: url, atomically: true, encoding: .utf8)
+        await fulfillment(of: [replaced], timeout: 3)
+        let edited = expectation(description: "edit replacement inode")
+        edited.assertForOverFulfill = false
+        watcher.onFileChanged = { _ in edited.fulfill() }
+        try await Task.sleep(for: .milliseconds(100))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data(" edit".utf8))
+        try handle.close()
+        await fulfillment(of: [edited], timeout: 3)
+        try FileManager.default.removeItem(at: url)
+        try await Task.sleep(for: .milliseconds(100))
+        let recreated = expectation(description: "recreated file")
+        recreated.assertForOverFulfill = false
+        watcher.onFileChanged = { _ in recreated.fulfill() }
+        try "recreated".write(to: url, atomically: true, encoding: .utf8)
+        await fulfillment(of: [recreated], timeout: 3)
+    }
+
+    func testSourceParsesOnlyFirstShellWord() {
+        XCTAssertEqual(ShellLineParser.parseSource(from: "source '/tmp/config # one' arg # comment"), "/tmp/config # one")
+        XCTAssertEqual(ShellLineParser.parseSource(from: ". /tmp/config\\ two; echo done"), "/tmp/config two")
+        XCTAssertEqual(ShellLineParser.parseSource(from: "[ -f /tmp/config ] && source /tmp/config # comment"), "/tmp/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: "source $HOME_CACHE/config"), "$HOME_CACHE/config")
+        XCTAssertNil(ShellLineParser.parseSource(from: "source 'unfinished"))
+    }
+
+    @MainActor func testHomebrewSearchRejectsSupersededAndClearedQueries() async throws {
+        let search = SweepSearchFixture()
+        let model = HomebrewViewModel(searchPackages: { try await search.run($0) })
+        model.searchText = "old"
+        model.search()
+        await search.waitForRequest("old")
+        model.searchText = "new"
+        model.search()
+        await search.waitForRequest("new")
+        await search.finish("new")
+        for _ in 0..<100 where model.isSearching { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.searchResults.map(\.name), ["new"])
+        await search.finish("old")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(model.searchResults.map(\.name), ["new"])
+        model.searchText = "cleared"
+        model.search()
+        await search.waitForRequest("cleared")
+        model.searchText = ""
+        model.search()
+        await search.finish("cleared")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(model.searchResults.isEmpty)
+        XCTAssertFalse(model.isSearching)
+    }
+
+    @MainActor func testCustomToolInstallationIsSerialized() async throws {
+        let fixture = SweepSearchFixture()
+        let model = CustomToolsViewModel(installPackage: { name in
+            _ = try await fixture.run(name)
+            return ProcessService.Result(output: "", error: "synthetic failure", exitCode: 1)
+        })
+        model.install(CustomTool(name: "first", brewName: "first"))
+        await fixture.waitForRequest("first")
+        model.install(CustomTool(name: "second", brewName: "second"))
+        XCTAssertEqual(model.operationInProgress, "first")
+        await fixture.finish("first")
+        for _ in 0..<100 where model.operationInProgress != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.operationInProgress)
+    }
+
+    func testInsertionsRetainOrderAndOriginalAnchor() {
+        XCTAssertEqual(ShellConfigWriter.apply(modifications: [.insertAfter(0, "a"), .insertAfter(0, "b"), .updateLine(0, "updated"), .appendLine("end")], to: ["anchor", "tail"]), ["updated", "a", "b", "tail", "end"])
+        XCTAssertEqual(ShellConfigWriter.apply(modifications: [.deleteLine(0), .insertAfter(0, "a"), .insertAfter(0, "b")], to: ["anchor", "tail"]), ["a", "b", "tail"])
+    }
+
+    func testGitScalarUsesLastCaseInsensitiveMatch() {
+        var config = GitConfigService.parse(content: "[Core]\nEditor = first\n[core]\neditor = last\n[remote \"Upstream\"]\nurl = upper\n[remote \"upstream\"]\nurl = lower\n")
+        XCTAssertEqual(config.value(section: "CORE", key: "EDITOR"), "last")
+        config.setValue(section: "CORE", key: "EDITOR", value: "changed")
+        XCTAssertEqual(config.sections.flatMap(\.entries).filter { $0.key.lowercased() == "editor" }.map(\.value), ["first", "changed"])
+        XCTAssertEqual(config.value(section: "REMOTE", subsection: "Upstream", key: "URL"), "upper")
+    }
+
+    func testGitBareKeyRemainsImplicitTrue() {
+        let input = "[core]\nignorecase\nempty =\n"
+        let serialized = GitConfigService.serialize(config: GitConfigService.parse(content: input))
+        XCTAssertTrue(serialized.contains("\tignorecase\n"))
+        XCTAssertTrue(serialized.contains("\tempty = \n"))
+    }
+
+    @MainActor func testUnknownHookEventSurvivesKnownEdits() {
+        var settings = ClaudeSettings()
+        settings.hooks = ["FutureEvent": [ClaudeHook(command: "echo future")]]
+        let model = ClaudeHooksViewModel()
+        model.load(from: settings)
+        model.add(event: .stop, hook: ClaudeHook(command: "echo stop"))
+        XCTAssertEqual(model.toSettings()?["FutureEvent"]?.first?.command, "echo future")
+        model.removeAll(for: .stop)
+        XCTAssertEqual(model.toSettings()?["FutureEvent"]?.first?.command, "echo future")
+    }
+
+    @MainActor func testFunctionImportPreservesQuotedBracesAndNestedGroup() {
+        let body = "echo '}'\n{\n  echo nested\n}\necho after"
+        let model = ShellFunctionsViewModel()
+        model.applyImport(ShellConfigWriter.generateFunctionBlock(name: "sample", body: body))
+        XCTAssertEqual(model.functions.first?.body, body)
+    }
+
+    @MainActor func testIncompleteFunctionImportDoesNotApply() {
+        let model = ShellFunctionsViewModel()
+        model.applyImport("sample() {\n echo unfinished")
+        XCTAssertTrue(model.functions.isEmpty)
+        XCTAssertNotNil(model.errorMessage)
+    }
 
     // MARK: - Alias Parsing
 
@@ -123,9 +377,10 @@ final class ShellConfigParserTests: XCTestCase {
     func testParseNestedBracesFunction() throws {
         let lines = [
             "check() {",
-            "  if [ -f \"$1\" ]; then",
-            "    echo \"exists\"",
-            "  fi",
+            "  {",
+            "    echo nested",
+            "  }",
+            "  echo after",
             "}",
         ]
 
@@ -141,6 +396,7 @@ final class ShellConfigParserTests: XCTestCase {
         let config = try ShellConfigParser.parseSingleFile(tempFile)
         XCTAssertEqual(config.functions.count, 1)
         XCTAssertEqual(config.functions[0].name, "check")
+        XCTAssertEqual(config.functions[0].body, "{\n  echo nested\n}\necho after")
     }
 
     // MARK: - PATH Parsing
@@ -274,7 +530,7 @@ final class ShellConfigParserTests: XCTestCase {
         }
     }
 
-    func testRoundTripFunction() {
+    func testRoundTripFunction() throws {
         let name = "greet"
         let body = "echo \"Hello, $1!\"\necho \"Welcome back.\""
 
@@ -284,6 +540,10 @@ final class ShellConfigParserTests: XCTestCase {
         // First line should be parseable as function start
         let parsedName = ShellLineParser.parseFunctionStart(from: generatedLines[0])
         XCTAssertEqual(parsedName, name)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try generated.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(try ShellConfigParser.parseSingleFile(url.path).functions.first?.body, body)
     }
 
     // MARK: - Comment and Blank Line Handling

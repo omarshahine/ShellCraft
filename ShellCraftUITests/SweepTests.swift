@@ -1,0 +1,80 @@
+import XCTest
+
+final class SweepTests: XCTestCase {
+    @MainActor func testDisabledAliasIsSavedAndFailureRetainsUnsavedState() throws {
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+        }
+        // Run this target with a distinct app bundle ID to leave the user's app alone.
+        let app = XCUIApplication(bundleIdentifier: "com.example.ShellCraftSweep")
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Add Alias"].waitForExistence(timeout: 10))
+        app.buttons["Add Alias"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        sheet.textFields["Alias Name"].click()
+        sheet.textFields["Alias Name"].typeText("sample")
+        sheet.textFields["Command or expansion"].click()
+        sheet.textFields["Command or expansion"].typeText("echo sample")
+        sheet.checkBoxes["Enabled"].click()
+        sheet.buttons["Save"].click()
+        XCTAssertTrue(app.staticTexts["Unsaved Changes"].waitForExistence(timeout: 3))
+        app.buttons["Save"].click()
+        let saved = NSPredicate { _, _ in
+            (try? String(contentsOf: fixture, encoding: .utf8).contains("# alias sample=")) == true
+        }
+        expectation(for: saved, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.staticTexts["Unsaved Changes"].exists)
+
+        app.buttons["Add Alias"].click()
+        sheet.textFields["Alias Name"].click()
+        sheet.textFields["Alias Name"].typeText("another")
+        sheet.textFields["Command or expansion"].click()
+        sheet.textFields["Command or expansion"].typeText("echo another")
+        sheet.buttons["Save"].click()
+        // Replace the synthetic destination with a directory to force a write failure.
+        try FileManager.default.removeItem(at: fixture)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
+        app.buttons["Save"].click()
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 3))
+        app.alerts.buttons["OK"].click()
+        XCTAssertTrue(app.staticTexts["Unsaved Changes"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["Unsaved changes in Aliases"].exists)
+    }
+
+    @MainActor func testEnvironmentEditorAcceptsEmptyAndPreservesWhitespace() throws {
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let app = XCUIApplication(bundleIdentifier: "com.example.ShellCraftSweep")
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        app.staticTexts["Environment"].click()
+        app.buttons["Add Variable"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        sheet.textFields["VARIABLE_NAME"].click()
+        sheet.textFields["VARIABLE_NAME"].typeText("SAMPLE_EMPTY")
+        XCTAssertTrue(sheet.buttons["Save"].isEnabled)
+        sheet.buttons["Save"].click()
+        app.buttons["Add Variable"].click()
+        sheet.textFields["VARIABLE_NAME"].click()
+        sheet.textFields["VARIABLE_NAME"].typeText("SAMPLE_SPACES")
+        sheet.textFields["Value"].click()
+        sheet.textFields["Value"].typeText(" sample ")
+        sheet.buttons["Save"].click()
+        app.buttons["Save"].click()
+        let saved = NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: fixture, encoding: .utf8) else { return false }
+            return text.contains("SAMPLE_EMPTY=\"\"") && text.contains("SAMPLE_SPACES=\" sample \"")
+        }
+        expectation(for: saved, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+    }
+}

@@ -21,10 +21,15 @@ struct ShellConfigParser {
 
     // MARK: - Configuration
 
-    static let defaultFiles: [String] = [
+    static var defaultFiles: [String] {
+        #if DEBUG
+        if let fixture = ProcessInfo.processInfo.environment["SHELLCRAFT_TEST_CONFIG"] { return [fixture] }
+        #endif
+        return [
         "~/.zshrc",
         "~/.zprofile"
-    ]
+        ]
+    }
 
     // MARK: - Full Parse
 
@@ -159,57 +164,15 @@ struct ShellConfigParser {
         startIndex: Int,
         sourceFile: String
     ) -> (ShellFunction, endIndex: Int) {
-        var braceDepth = 0
+        let endIndex = ShellLineParser.functionEnd(in: lines, startingAt: startIndex) ?? lines.count - 1
         var bodyLines: [String] = []
-        var endIndex = startIndex
-
-        // Count the opening brace on the start line
-        let startLine = lines[startIndex]
-        braceDepth += startLine.filter({ $0 == "{" }).count
-        braceDepth -= startLine.filter({ $0 == "}" }).count
-
-        // If the entire function is on one line (braceDepth back to 0)
-        if braceDepth == 0 {
-            // Extract body between { and }
-            if let openBrace = startLine.firstIndex(of: "{"),
-               let closeBrace = startLine.lastIndex(of: "}") {
-                let bodyStart = startLine.index(after: openBrace)
-                if bodyStart < closeBrace {
-                    let body = String(startLine[bodyStart..<closeBrace]).trimmed
-                    bodyLines.append(body)
-                }
+        if endIndex == startIndex {
+            let line = lines[startIndex]
+            if let open = line.firstIndex(of: "{"), let close = line.lastIndex(of: "}") {
+                bodyLines = [String(line[line.index(after: open)..<close]).trimmed]
             }
-            let body = bodyLines.joined(separator: "\n")
-            let lineRange = (startIndex + 1)...(startIndex + 1)
-            return (ShellFunction(
-                name: name,
-                body: body,
-                sourceFile: sourceFile,
-                lineRange: lineRange,
-                description: extractDescription(from: lines, before: startIndex)
-            ), startIndex)
-        }
-
-        // Multi-line function: collect body lines until braceDepth returns to 0
-        var currentIndex = startIndex + 1
-        while currentIndex < lines.count {
-            let currentLine = lines[currentIndex]
-            braceDepth += currentLine.filter({ $0 == "{" }).count
-            braceDepth -= currentLine.filter({ $0 == "}" }).count
-
-            if braceDepth <= 0 {
-                // Don't include the closing brace line in the body
-                endIndex = currentIndex
-                break
-            } else {
-                bodyLines.append(currentLine)
-            }
-            currentIndex += 1
-        }
-
-        // If we never found the closing brace, use the last line
-        if braceDepth > 0 {
-            endIndex = lines.count - 1
+        } else {
+            bodyLines = Array(lines[(startIndex + 1)..<endIndex])
         }
 
         // Strip common leading whitespace from body

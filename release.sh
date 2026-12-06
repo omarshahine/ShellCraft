@@ -213,7 +213,11 @@ prompt_version() {
 
     # Parse current version from project.yml
     CURRENT_VERSION=$(grep 'MARKETING_VERSION:' "${PROJECT_YML}" | head -1 | sed 's/.*: *"\{0,1\}\([^"]*\)"\{0,1\}/\1/')
-    CURRENT_BUILD=$(grep 'CURRENT_PROJECT_VERSION:' "${PROJECT_YML}" | head -1 | sed 's/.*: *\([0-9]*\)/\1/')
+    CURRENT_BUILD=$(ruby scripts/read-build-number.rb "${PROJECT_YML}")
+    if [[ ! "$CURRENT_BUILD" =~ ^[0-9]+$ ]]; then
+        error "Automatic build-number increments require an integer CURRENT_PROJECT_VERSION"
+        exit 1
+    fi
 
     info "Current version: ${CURRENT_VERSION} (build ${CURRENT_BUILD})"
 
@@ -233,7 +237,7 @@ prompt_version() {
     fi
     MINOR_VERSION="${major}.$((minor + 1))"
     MAJOR_VERSION="$((major + 1)).0"
-    NEW_BUILD=$((CURRENT_BUILD + 1))
+    NEW_BUILD=$((10#${CURRENT_BUILD} + 1))
 
     if [[ -z "${BUMP_TYPE}" ]]; then
         echo ""

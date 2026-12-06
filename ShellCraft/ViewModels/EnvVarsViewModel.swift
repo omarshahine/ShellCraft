@@ -16,6 +16,12 @@ final class EnvVarsViewModel {
     private var rawLines: [String: [String]] = [:]
     private var savedSnapshot: [EnvironmentVariable] = []
 
+    private let configFiles: [String]
+
+    init(files: [String] = ShellConfigParser.defaultFiles) {
+        configFiles = files
+    }
+
     // MARK: - Computed
 
     var filteredVariables: [EnvironmentVariable] {
@@ -38,7 +44,7 @@ final class EnvVarsViewModel {
         errorMessage = nil
 
         do {
-            let config = try ShellConfigParser.parse()
+            let config = try ShellConfigParser.parse(files: configFiles)
             variables = config.environmentVariables
             rawLines = config.rawLines
             savedSnapshot = variables
@@ -58,8 +64,10 @@ final class EnvVarsViewModel {
         do {
             let varsByFile = Dictionary(grouping: variables, by: \.sourceFile)
 
-            for (file, fileVars) in varsByFile {
-                guard var lines = rawLines[file] else { continue }
+            let sourceFiles = Set(varsByFile.keys).union(savedSnapshot.map(\.sourceFile))
+            for file in sourceFiles.sorted() {
+                let fileVars = varsByFile[file] ?? []
+                var lines = try rawLines[file] ?? FileIOService.readLinesIfPresent(at: file)
 
                 var modifications: [ShellConfigWriter.Modification] = []
 
@@ -128,25 +136,6 @@ final class EnvVarsViewModel {
                 try ShellConfigWriter.writeLines(lines, to: file)
             }
 
-            // Handle new variables targeting default file
-            let savedIDs = Set(savedSnapshot.map(\.id))
-            let newDefaultVars = variables.filter {
-                !savedIDs.contains($0.id) && varsByFile[$0.sourceFile] == nil
-            }
-            if !newDefaultVars.isEmpty {
-                let defaultFile = "~/.zshrc"
-                var lines = rawLines[defaultFile] ?? (try? FileIOService.readLines(at: defaultFile)) ?? []
-                for newVar in newDefaultVars {
-                    ShellConfigWriter.appendEnvVar(
-                        key: newVar.key,
-                        value: newVar.value,
-                        isKeychain: newVar.isKeychainDerived,
-                        to: &lines
-                    )
-                }
-                try ShellConfigWriter.writeLines(lines, to: defaultFile)
-            }
-
             // Reload for fresh line numbers
             load()
         } catch {
@@ -160,7 +149,7 @@ final class EnvVarsViewModel {
         let variable = EnvironmentVariable(
             key: key,
             value: value,
-            sourceFile: "~/.zshrc",
+            sourceFile: configFiles.first ?? "~/.zshrc",
             lineNumber: 0,
             isKeychainDerived: isKeychain
         )

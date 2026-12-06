@@ -17,6 +17,12 @@ final class ShellFunctionsViewModel {
     private var rawLines: [String: [String]] = [:]
     private var savedSnapshot: [ShellFunction] = []
 
+    private let configFiles: [String]
+
+    init(files: [String] = ShellConfigParser.defaultFiles) {
+        configFiles = files
+    }
+
     // MARK: - Computed
 
     var filteredFunctions: [ShellFunction] {
@@ -35,7 +41,7 @@ final class ShellFunctionsViewModel {
         errorMessage = nil
 
         do {
-            let config = try ShellConfigParser.parse()
+            let config = try ShellConfigParser.parse(files: configFiles)
             functions = config.functions
             rawLines = config.rawLines
             savedSnapshot = functions
@@ -56,50 +62,26 @@ final class ShellFunctionsViewModel {
             // Group functions by source file
             let functionsByFile = Dictionary(grouping: functions, by: \.sourceFile)
 
-            for (file, fileFunctions) in functionsByFile {
-                guard var lines = rawLines[file] else { continue }
+            let sourceFiles = Set(functionsByFile.keys).union(savedSnapshot.map(\.sourceFile))
+            for file in sourceFiles.sorted() {
+                let fileFunctions = functionsByFile[file] ?? []
+                var lines = try rawLines[file] ?? FileIOService.readLinesIfPresent(at: file)
 
-                // Process deletions first (from saved snapshot), in reverse line order
-                let currentIDs = Set(functions.map(\.id))
-                let deletedFunctions = savedSnapshot.filter { saved in
-                    saved.sourceFile == file && !currentIDs.contains(saved.id)
-                }.sorted(by: { $0.lineRange.lowerBound > $1.lineRange.lowerBound })
-
-                for deleted in deletedFunctions {
-                    let startIndex = deleted.lineRange.lowerBound - 1
-                    let endIndex = deleted.lineRange.upperBound - 1
-                    if startIndex >= 0 && endIndex < lines.count {
-                        lines.removeSubrange(startIndex...endIndex)
-                    }
-                }
-
-                // Process updates for existing functions
-                // After deletions, line numbers may have shifted, so re-parse
-                // to get accurate positions. Instead, we rebuild from scratch
-                // by working with the IDs.
                 let savedIDs = Set(savedSnapshot.map(\.id))
-                let updatedFunctions = fileFunctions.filter { savedIDs.contains($0.id) }
-                for function in updatedFunctions.sorted(by: { $0.lineRange.lowerBound > $1.lineRange.lowerBound }) {
-                    if let original = savedSnapshot.first(where: { $0.id == function.id }) {
-                        let startIndex = original.lineRange.lowerBound - 1
-                        let endIndex = original.lineRange.upperBound - 1
-                        guard startIndex >= 0 && endIndex < lines.count else { continue }
-
-                        let newBlock = ShellConfigWriter.generateFunctionBlock(
-                            name: function.name,
-                            body: function.body
-                        )
-                        let newLines = newBlock.components(separatedBy: "\n")
-
-                        // Prepend description comment if present
-                        if !function.description.isEmpty {
-                            // Check if there's already a comment before the function
-                            if startIndex > 0 && lines[startIndex - 1].trimmed.hasPrefix("#") {
-                                lines[startIndex - 1] = "# \(function.description)"
-                            }
+                // Edit original ranges from bottom to top, including deletions,
+                // so neither operation shifts the next function's source range.
+                for original in savedSnapshot.filter({ $0.sourceFile == file }).sorted(by: { $0.lineRange.lowerBound > $1.lineRange.lowerBound }) {
+                    let start = original.lineRange.lowerBound - 1
+                    let end = original.lineRange.upperBound - 1
+                    guard start >= 0 && end < lines.count else { continue }
+                    if let function = fileFunctions.first(where: { $0.id == original.id }) {
+                        let block = ShellConfigWriter.generateFunctionBlock(name: function.name, body: function.body)
+                        lines.replaceSubrange(start...end, with: block.components(separatedBy: "\n"))
+                        if !function.description.isEmpty && start > 0 && lines[start - 1].trimmed.hasPrefix("#") {
+                            lines[start - 1] = "# \(function.description)"
                         }
-
-                        lines.replaceSubrange(startIndex...endIndex, with: newLines)
+                    } else {
+                        lines.removeSubrange(start...end)
                     }
                 }
 
@@ -115,25 +97,6 @@ final class ShellFunctionsViewModel {
                 }
 
                 try ShellConfigWriter.writeLines(lines, to: file)
-            }
-
-            // Handle new functions targeting default file
-            let savedIDs = Set(savedSnapshot.map(\.id))
-            let newDefaultFunctions = functions.filter {
-                !savedIDs.contains($0.id) && functionsByFile[$0.sourceFile] == nil
-            }
-            if !newDefaultFunctions.isEmpty {
-                let defaultFile = "~/.zshrc"
-                var lines = rawLines[defaultFile] ?? (try? FileIOService.readLines(at: defaultFile)) ?? []
-                for function in newDefaultFunctions {
-                    ShellConfigWriter.appendFunction(
-                        name: function.name,
-                        body: function.body,
-                        description: function.description,
-                        to: &lines
-                    )
-                }
-                try ShellConfigWriter.writeLines(lines, to: defaultFile)
             }
 
             // Reload for fresh line numbers
@@ -194,6 +157,7 @@ final class ShellFunctionsViewModel {
     }
 
     func previewImport(_ content: String) -> ImportPreview {
+        errorMessage = nil
         let parsed = parseFunctionsFromContent(content)
         var newItems: [String] = []
         var updatedItems: [String] = []
@@ -218,13 +182,15 @@ final class ShellFunctionsViewModel {
             newItems: newItems,
             updatedItems: updatedItems,
             unchangedCount: unchanged,
-            warnings: []
+            warnings: errorMessage.map { [$0] } ?? []
         )
     }
 
     func applyImport(_ content: String) {
+        errorMessage = nil
         let parsed = parseFunctionsFromContent(content)
 
+        guard errorMessage == nil else { return }
         for (name, body, description) in parsed {
             if let index = functions.firstIndex(where: { $0.name == name }) {
                 functions[index].body = body
@@ -265,29 +231,19 @@ final class ShellFunctionsViewModel {
                     }
                 }
 
-                // Collect body lines until closing brace
-                var braceDepth = line.filter({ $0 == "{" }).count - line.filter({ $0 == "}" }).count
+                guard let end = ShellLineParser.functionEnd(in: lines, startingAt: index) else {
+                    errorMessage = "Import contains an incomplete or invalid function block."
+                    return []
+                }
                 var bodyLines: [String] = []
-
-                if braceDepth == 0 {
-                    // Single-line function
-                    if let openBrace = line.firstIndex(of: "{"),
-                       let closeBrace = line.lastIndex(of: "}"),
-                       openBrace < closeBrace {
-                        let bodyStart = line.index(after: openBrace)
-                        bodyLines.append(String(line[bodyStart..<closeBrace]).trimmed)
+                if end == index {
+                    if let open = line.firstIndex(of: "{"), let close = line.lastIndex(of: "}") {
+                        bodyLines = [String(line[line.index(after: open)..<close]).trimmed]
                     }
                 } else {
-                    index += 1
-                    while index < lines.count {
-                        let current = lines[index]
-                        braceDepth += current.filter({ $0 == "{" }).count
-                        braceDepth -= current.filter({ $0 == "}" }).count
-                        if braceDepth <= 0 { break }
-                        bodyLines.append(current)
-                        index += 1
-                    }
+                    bodyLines = Array(lines[(index + 1)..<end])
                 }
+                index = end
 
                 let body = stripCommonIndentation(bodyLines)
                 results.append((name, body, description))

@@ -66,3 +66,14 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shahine.ShellCraftTests
         GENERATE_INFOPLIST_FILE: true
+  ShellCraftUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: ShellCraftUITests
+    dependencies:
+      - target: ShellCraft
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.ShellCraftUITests
+        GENERATE_INFOPLIST_FILE: true

@@ -12,7 +12,13 @@ supports_conversion() {
     (( major > 27 || (major == 27 && minor >= 2) ))
 }
 
-converter="${XCODE_PROJECT_CONVERTER_DIR:-${DEVELOPER_DIR:-$(/usr/bin/xcode-select -p)}}"
+if [[ -n "${XCODE_PROJECT_CONVERTER_DIR:-}" ]]; then
+    converter="$XCODE_PROJECT_CONVERTER_DIR"
+elif [[ -n "${DEVELOPER_DIR:-}" ]]; then
+    converter="$DEVELOPER_DIR"
+elif ! converter=$(/usr/bin/xcode-select -p 2>/dev/null); then
+    converter=""
+fi
 if ! supports_conversion "$converter"; then
     converter=""
     if [[ -z "${XCODE_PROJECT_CONVERTER_DIR:-}" ]]; then

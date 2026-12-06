@@ -126,7 +126,7 @@ struct EnvVarEditorSheet: View {
         if isKeychain {
             return !keychainServiceName.trimmed.isEmpty
         } else {
-            return !value.trimmed.isEmpty
+            return true
         }
     }
 
@@ -156,11 +156,7 @@ struct EnvVarEditorSheet: View {
             let keychainValue = "$(security find-generic-password -s '\(keychainServiceName.trimmed)' -a \"$USER\" -w)"
             onSave(trimmedKey, keychainValue, true)
         } else {
-            if value.trimmed.isEmpty {
-                validationError = "Value cannot be empty."
-                return
-            }
-            onSave(trimmedKey, value.trimmed, false)
+            onSave(trimmedKey, value, false)
         }
         dismiss()
     }
@@ -173,7 +169,7 @@ struct EnvVarEditorSheet: View {
             let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName.trimmed
             return "export \(safeKey)=$(security find-generic-password -s '\(service)' -a \"$USER\" -w)"
         }
-        let safeValue = value.trimmed.isEmpty ? "my_value" : value.trimmed
+        let safeValue = value
         if safeValue.contains("$(") || safeValue.contains("`") {
             return "export \(safeKey)=\(safeValue)"
         }

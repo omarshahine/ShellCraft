@@ -4,12 +4,12 @@ struct BackupService {
     static let backupRoot = NSHomeDirectory() + "/.config/shellcraft/backups"
 
     /// Creates a timestamped backup of a file
-    static func backup(file path: String) throws {
+    static func backup(file path: String, root: String = backupRoot) throws {
         let expandedPath = path.expandingTildeInPath
         guard FileManager.default.fileExists(atPath: expandedPath) else { return }
 
         let filename = URL(fileURLWithPath: expandedPath).lastPathComponent
-        let backupDir = "\(backupRoot)/\(filename)"
+        let backupDir = "\(root)/\(filename)"
 
         // Create backup directory if needed
         try FileManager.default.createDirectory(
@@ -17,10 +17,11 @@ struct BackupService {
             withIntermediateDirectories: true
         )
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withFullDate, .withFullTime, .withDashSeparatorInDate]
-        let timestamp = formatter.string(from: Date())
-            .replacingOccurrences(of: ":", with: "-")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH-mm-ss.SSSSSS'Z'"
+        let timestamp = formatter.string(from: Date()) + "." + UUID().uuidString
 
         let backupPath = "\(backupDir)/\(filename).\(timestamp)"
         try FileManager.default.copyItem(atPath: expandedPath, toPath: backupPath)
@@ -48,21 +49,25 @@ struct BackupService {
     /// Restores a backup to the original location using an atomic rename pattern.
     /// The original file is moved aside before the backup is copied in, with rollback
     /// on failure to prevent data loss.
-    static func restore(backup: BackupInfo, to originalPath: String) throws {
+    static func restore(backup: BackupInfo, to originalPath: String, root: String = backupRoot) throws {
         let expandedPath = originalPath.expandingTildeInPath
+        let stagedPath = expandedPath + ".shellcraft-restore-" + UUID().uuidString
+        try FileManager.default.copyItem(atPath: backup.path, toPath: stagedPath)
+        defer { try? FileManager.default.removeItem(atPath: stagedPath) }
         // Backup the current version before restoring
-        try self.backup(file: originalPath)
+        try self.backup(file: originalPath, root: root)
 
         // Atomic restore: rename aside → copy backup → clean up
-        let asidePath = expandedPath + ".shellcraft-aside"
-        try FileManager.default.moveItem(atPath: expandedPath, toPath: asidePath)
+        let asidePath = expandedPath + ".shellcraft-aside-" + UUID().uuidString
+        let hadOriginal = FileManager.default.fileExists(atPath: expandedPath)
+        if hadOriginal { try FileManager.default.moveItem(atPath: expandedPath, toPath: asidePath) }
         do {
-            try FileManager.default.copyItem(atPath: backup.path, toPath: expandedPath)
+            try FileManager.default.copyItem(atPath: stagedPath, toPath: expandedPath)
             // Copy succeeded — remove the aside file
             try? FileManager.default.removeItem(atPath: asidePath)
         } catch {
             // Rollback: move the original back
-            try? FileManager.default.moveItem(atPath: asidePath, toPath: expandedPath)
+            if hadOriginal { try? FileManager.default.moveItem(atPath: asidePath, toPath: expandedPath) }
             throw error
         }
     }

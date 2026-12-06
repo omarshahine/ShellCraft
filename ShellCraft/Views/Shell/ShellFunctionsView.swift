@@ -17,7 +17,6 @@ struct ShellFunctionsView: View {
                 hasChanges: viewModel.hasUnsavedChanges,
                 onSave: {
                     viewModel.save()
-                    appState.markSaved(.functions)
                 },
                 onDiscard: {
                     viewModel.discard()

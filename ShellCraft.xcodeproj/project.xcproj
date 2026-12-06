@@ -255,10 +255,17 @@
       ],
     }, {
       "kind": "group",
+      "path": "ShellCraftUITests",
+      "children": [
+        { "path": "SweepTests.swift", "target-membership": [ "ShellCraftUITests/compile-sources" ] },
+      ],
+    }, {
+      "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/ShellCraft.app", "id": "B74FA53E1723D0FE659BC032", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/ShellCraftTests.xctest", "id": "58271450E6CAE6D851045F4E", "type": "wrapper.cfbundle", "index": false },
+        { "path": "<PRODUCTS>/ShellCraftUITests.xctest", "id": "E1167F3136EC05580FB75C0A", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -326,6 +333,31 @@
         "PRODUCT_BUNDLE_IDENTIFIER": "com.shahine.ShellCraftTests",
         "SDKROOT": "macosx",
         "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/ShellCraft.app/Contents/MacOS/ShellCraft",
+      },
+    }, {
+      "name": "ShellCraftUITests",
+      "id": "1A9F8DF3ED8BF03DB22DD936",
+      "product": "Products/ShellCraftUITests.xctest",
+      "product-type": "bundle.ui-testing",
+      "test-host-target": "ShellCraft",
+      "dependencies": [
+        "ShellCraft",
+      ],
+      "build-phases": [
+        "compile-sources",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/Frameworks",
+          "@loader_path/Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.example.ShellCraftUITests",
+        "SDKROOT": "macosx",
+        "TEST_TARGET_NAME": "ShellCraft",
       },
     },
   ],
