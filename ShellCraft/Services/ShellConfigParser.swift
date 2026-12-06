@@ -21,10 +21,21 @@ struct ShellConfigParser {
 
     // MARK: - Configuration
 
-    static let defaultFiles: [String] = [
+    static var defaultFiles: [String] {
+        if let fixture = activeTestFixture { return [fixture] }
+        return [
         "~/.zshrc",
         "~/.zprofile"
-    ]
+        ]
+    }
+
+    static var activeTestFixture: String? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["SHELLCRAFT_TEST_CONFIG"]
+        #else
+        return nil
+        #endif
+    }
 
     // MARK: - Full Parse
 
@@ -68,6 +79,7 @@ struct ShellConfigParser {
         visitedFiles: inout Set<String>
     ) {
         var index = 0
+        let functionBoundaries = ShellLineParser.functionBoundaries(in: lines)
 
         while index < lines.count {
             let line = lines[index]
@@ -88,10 +100,19 @@ struct ShellConfigParser {
 
             // Try parsing as function start
             if let functionName = ShellLineParser.parseFunctionStart(from: line) {
-                let (function, endIndex) = parseFunction(
+                // A known rejected block remains opaque. An unclosed block
+                // cannot safely expose any of its remainder as global config.
+                guard let endIndex = functionBoundaries.lexical[index] else { break }
+                guard functionBoundaries.validated[index] != nil, let body = functionBoundaries.bodies[index] else {
+                    index = endIndex + 1
+                    continue
+                }
+                let (function, _) = parseFunction(
                     name: functionName,
+                    body: body,
                     lines: lines,
                     startIndex: index,
+                    endIndex: endIndex,
                     sourceFile: sourceFile
                 )
                 config.functions.append(function)
@@ -114,7 +135,11 @@ struct ShellConfigParser {
             }
 
             // Try parsing as source/dot command to follow sourced files
-            if let resolvedPath = ShellLineParser.parseSource(from: line) {
+            if let sourcePath = ShellLineParser.parseSource(from: line) {
+                // Resolve relative literal words before FileIO's user-facing
+                // tilde shorthand can reinterpret a quoted or escaped '~'.
+                let absolutePath = sourcePath.hasPrefix("/") ? sourcePath : FileManager.default.currentDirectoryPath + "/" + sourcePath
+                let resolvedPath = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
                 if !visitedFiles.contains(resolvedPath),
                    FileManager.default.fileExists(atPath: resolvedPath) {
                     visitedFiles.insert(resolvedPath)
@@ -140,7 +165,7 @@ struct ShellConfigParser {
 
     private static func parseAliasLine(_ line: String, sourceFile: String, lineNumber: Int) -> ShellAlias? {
         guard let parsed = ShellLineParser.parseAlias(from: line) else { return nil }
-        let category = AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
+        let category = parsed.category
         return ShellAlias(
             name: parsed.name,
             expansion: parsed.expansion,
@@ -155,65 +180,12 @@ struct ShellConfigParser {
 
     private static func parseFunction(
         name: String,
+        body: String,
         lines: [String],
         startIndex: Int,
+        endIndex: Int,
         sourceFile: String
     ) -> (ShellFunction, endIndex: Int) {
-        var braceDepth = 0
-        var bodyLines: [String] = []
-        var endIndex = startIndex
-
-        // Count the opening brace on the start line
-        let startLine = lines[startIndex]
-        braceDepth += startLine.filter({ $0 == "{" }).count
-        braceDepth -= startLine.filter({ $0 == "}" }).count
-
-        // If the entire function is on one line (braceDepth back to 0)
-        if braceDepth == 0 {
-            // Extract body between { and }
-            if let openBrace = startLine.firstIndex(of: "{"),
-               let closeBrace = startLine.lastIndex(of: "}") {
-                let bodyStart = startLine.index(after: openBrace)
-                if bodyStart < closeBrace {
-                    let body = String(startLine[bodyStart..<closeBrace]).trimmed
-                    bodyLines.append(body)
-                }
-            }
-            let body = bodyLines.joined(separator: "\n")
-            let lineRange = (startIndex + 1)...(startIndex + 1)
-            return (ShellFunction(
-                name: name,
-                body: body,
-                sourceFile: sourceFile,
-                lineRange: lineRange,
-                description: extractDescription(from: lines, before: startIndex)
-            ), startIndex)
-        }
-
-        // Multi-line function: collect body lines until braceDepth returns to 0
-        var currentIndex = startIndex + 1
-        while currentIndex < lines.count {
-            let currentLine = lines[currentIndex]
-            braceDepth += currentLine.filter({ $0 == "{" }).count
-            braceDepth -= currentLine.filter({ $0 == "}" }).count
-
-            if braceDepth <= 0 {
-                // Don't include the closing brace line in the body
-                endIndex = currentIndex
-                break
-            } else {
-                bodyLines.append(currentLine)
-            }
-            currentIndex += 1
-        }
-
-        // If we never found the closing brace, use the last line
-        if braceDepth > 0 {
-            endIndex = lines.count - 1
-        }
-
-        // Strip common leading whitespace from body
-        let body = stripCommonIndentation(bodyLines)
         let lineRange = (startIndex + 1)...(endIndex + 1) // 1-based
 
         return (ShellFunction(
@@ -229,27 +201,10 @@ struct ShellConfigParser {
     private static func extractDescription(from lines: [String], before index: Int) -> String {
         guard index > 0 else { return "" }
         let previousLine = lines[index - 1].trimmed
-        if previousLine.hasPrefix("#") {
+        if ShellLineParser.isFunctionDescription(previousLine) {
             return String(previousLine.dropFirst()).trimmed
         }
         return ""
-    }
-
-    /// Strips the common leading whitespace from a set of lines
-    private static func stripCommonIndentation(_ lines: [String]) -> String {
-        let nonEmptyLines = lines.filter { !$0.trimmed.isEmpty }
-        guard !nonEmptyLines.isEmpty else { return lines.joined(separator: "\n") }
-
-        let minIndent = nonEmptyLines.map { line -> Int in
-            line.prefix(while: { $0 == " " || $0 == "\t" }).count
-        }.min() ?? 0
-
-        if minIndent == 0 { return lines.joined(separator: "\n") }
-
-        return lines.map { line in
-            if line.trimmed.isEmpty { return "" }
-            return String(line.dropFirst(min(minIndent, line.count)))
-        }.joined(separator: "\n")
     }
 
     // MARK: - PATH Parsing
@@ -320,7 +275,8 @@ struct ShellConfigParser {
             value: parsed.value,
             sourceFile: sourceFile,
             lineNumber: lineNumber,
-            isKeychainDerived: isKeychain
+            isKeychainDerived: isKeychain,
+            shellExpression: parsed.expression
         )
     }
 }

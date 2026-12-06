@@ -10,10 +10,17 @@ struct ShellCraftApp: App {
     /// check. ShellCraft is not sandboxed, so no installer XPC services are
     /// needed and the entitlements file stays empty.
     private let updaterController = SPUStandardUpdaterController(
-        startingUpdater: true,
+        startingUpdater: Self.shouldStartUpdater,
         updaterDelegate: nil,
         userDriverDelegate: nil
     )
+
+    private static var shouldStartUpdater: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SHELLCRAFT_TEST_CONFIG"] != nil { return false }
+        #endif
+        return true
+    }
 
     var body: some Scene {
         WindowGroup {

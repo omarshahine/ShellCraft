@@ -6,7 +6,11 @@ struct ShellAlias: Identifiable, Hashable {
     var expansion: String
     var sourceFile: String
     var lineNumber: Int
-    var category: AliasCategory
+    var categoryOverride: AliasCategory?
+    var category: AliasCategory {
+        get { AliasCategory.resolved(selection: categoryOverride, name: name, expansion: expansion) }
+        set { categoryOverride = newValue }
+    }
     var isEnabled: Bool
 
     init(
@@ -15,7 +19,7 @@ struct ShellAlias: Identifiable, Hashable {
         expansion: String,
         sourceFile: String,
         lineNumber: Int,
-        category: AliasCategory = .general,
+        category: AliasCategory? = nil,
         isEnabled: Bool = true
     ) {
         self.id = id
@@ -23,7 +27,7 @@ struct ShellAlias: Identifiable, Hashable {
         self.expansion = expansion
         self.sourceFile = sourceFile
         self.lineNumber = lineNumber
-        self.category = category
+        self.categoryOverride = category
         self.isEnabled = isEnabled
     }
 }
@@ -37,6 +41,10 @@ enum AliasCategory: String, CaseIterable, Identifiable {
     case general = "General"
 
     var id: String { rawValue }
+
+    static func resolved(selection: AliasCategory?, name: String, expansion: String) -> AliasCategory {
+        selection ?? infer(from: name, expansion: expansion)
+    }
 
     static func infer(from name: String, expansion: String) -> AliasCategory {
         let combined = (name + " " + expansion).lowercased()

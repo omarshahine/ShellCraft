@@ -10,7 +10,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
         {
             "model": "claude-opus-4-6",
             "outputStyle": "concise",
-            "sandbox": true,
+            "alwaysThinkingEnabled": true,
             "permissions": {
                 "allow": ["Bash(git *)", "Read(*)"],
                 "deny": ["Bash(rm *)"]
@@ -19,7 +19,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
                 "PreToolUse": [
                     {
                         "matcher": "Bash",
-                        "command": "check-safety.sh"
+                        "hooks": [{"type": "command", "command": "check-safety.sh"}]
                     }
                 ]
             },
@@ -39,7 +39,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
 
         XCTAssertEqual(settings.model, "claude-opus-4-6")
         XCTAssertEqual(settings.outputStyle, "concise")
-        XCTAssertEqual(settings.sandbox, true)
+        XCTAssertEqual(settings.alwaysThinkingEnabled, true)
         XCTAssertEqual(settings.permissions?.allow?.count, 2)
         XCTAssertEqual(settings.permissions?.deny?.count, 1)
         XCTAssertEqual(settings.hooks?["PreToolUse"]?.count, 1)
@@ -55,7 +55,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
 
         XCTAssertNil(settings.model)
         XCTAssertNil(settings.outputStyle)
-        XCTAssertNil(settings.sandbox)
+        XCTAssertNil(settings.alwaysThinkingEnabled)
         XCTAssertNil(settings.permissions)
         XCTAssertNil(settings.hooks)
         XCTAssertNil(settings.enabledPlugins)
@@ -65,7 +65,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
     func testEncodingDecodingRoundTrip() throws {
         var settings = ClaudeSettings()
         settings.model = "sonnet"
-        settings.sandbox = false
+        settings.alwaysThinkingEnabled = false
         settings.permissions = ClaudePermissions(
             allow: ["Bash(git *)", "Read(*)"],
             deny: ["Bash(rm *)"]
@@ -78,7 +78,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
         let decoded = try JSONDecoder().decode(ClaudeSettings.self, from: data)
 
         XCTAssertEqual(decoded.model, "sonnet")
-        XCTAssertEqual(decoded.sandbox, false)
+        XCTAssertEqual(decoded.alwaysThinkingEnabled, false)
         XCTAssertEqual(decoded.permissions?.allow, ["Bash(git *)", "Read(*)"])
         XCTAssertEqual(decoded.permissions?.deny, ["Bash(rm *)"])
         XCTAssertEqual(decoded.env?["MY_VAR"], "my_value")
@@ -95,7 +95,7 @@ final class ClaudeSettingsServiceTests: XCTestCase {
 
         XCTAssertEqual(settings.model, "haiku")
         XCTAssertNil(settings.outputStyle)
-        XCTAssertNil(settings.sandbox)
+        XCTAssertNil(settings.alwaysThinkingEnabled)
         XCTAssertNil(settings.permissions)
         XCTAssertNil(settings.hooks)
         XCTAssertNil(settings.enabledPlugins)
@@ -172,23 +172,22 @@ final class ClaudeSettingsServiceTests: XCTestCase {
                 "PreToolUse": [
                     {
                         "matcher": "Bash",
-                        "command": "echo 'checking'",
-                        "timeout": 5000
+                        "hooks": [{"type": "command", "command": "echo 'checking'", "timeout": 5000}]
                     },
                     {
                         "matcher": "Edit",
-                        "prompt": "Review this edit carefully"
+                        "hooks": [{"type": "prompt", "prompt": "Review this edit carefully"}]
                     }
                 ],
                 "PostToolUse": [
                     {
                         "matcher": "Bash",
-                        "command": "log-tool-use.sh"
+                        "hooks": [{"type": "command", "command": "log-tool-use.sh"}]
                     }
                 ],
                 "Notification": [
                     {
-                        "command": "notify.sh"
+                        "hooks": [{"type": "command", "command": "notify.sh"}]
                     }
                 ]
             }

@@ -3,6 +3,40 @@ import XCTest
 
 final class PathValidatorTests: XCTestCase {
 
+    func testOptionalPortAndTimeoutValidation() throws {
+        XCTAssertNil(try " \n".optionalInteger(in: 1...65535))
+        XCTAssertEqual(try "22".optionalInteger(in: 1...65535), 22)
+        XCTAssertEqual(try "65535".optionalInteger(in: 1...65535), 65535)
+        for invalid in ["0", "-1", "65536", "abc", "22x", String(repeating: "9", count: 100)] {
+            XCTAssertThrowsError(try invalid.optionalInteger(in: 1...65535))
+        }
+        XCTAssertNil(try "".optionalInteger(in: 1...Int.max))
+        XCTAssertEqual(try " 1000 ".optionalInteger(in: 1...Int.max), 1000)
+        for invalid in ["0", "-1", "invalid", "1.5"] {
+            XCTAssertThrowsError(try invalid.optionalInteger(in: 1...Int.max))
+        }
+    }
+
+    func testHomeVariableBoundary() async {
+        let entries = await PathValidator.shared.validateAll([
+            PathEntry(path: "$HOME/bin", order: 0),
+            PathEntry(path: "${HOME}/bin", order: 1),
+            PathEntry(path: "$HOME_CACHE/bin", order: 2),
+            PathEntry(path: "$HOME2/bin", order: 3),
+        ])
+        XCTAssertEqual(entries[0].expandedPath, NSHomeDirectory() + "/bin")
+        XCTAssertEqual(entries[1].expandedPath, NSHomeDirectory() + "/bin")
+        XCTAssertEqual(entries[2].expandedPath, "$HOME_CACHE/bin")
+        XCTAssertEqual(entries[3].expandedPath, "$HOME2/bin")
+    }
+
+    func testHomeAbbreviationRequiresDirectoryBoundary() {
+        let home = NSHomeDirectory()
+        XCTAssertEqual(home.abbreviatingWithTildeInPath, "~")
+        XCTAssertEqual((home + "/bin").abbreviatingWithTildeInPath, "~/bin")
+        XCTAssertEqual((home + "-other/bin").abbreviatingWithTildeInPath, home + "-other/bin")
+    }
+
     private var validator: PathValidator!
 
     override func setUp() {

@@ -2,6 +2,12 @@ import Foundation
 
 @MainActor @Observable
 final class HomebrewViewModel {
+    private var searchGeneration = 0
+    private let searchPackages: @Sendable (String) async throws -> [HomebrewPackage]
+
+    init(searchPackages: @escaping @Sendable (String) async throws -> [HomebrewPackage] = { try await HomebrewService.search(query: $0) }) {
+        self.searchPackages = searchPackages
+    }
 
     // MARK: - Filter
 
@@ -17,7 +23,14 @@ final class HomebrewViewModel {
     // MARK: - Published State
 
     var packages: [HomebrewPackage] = []
-    var searchText: String = ""
+    var searchText: String = "" {
+        didSet {
+            guard searchText != oldValue else { return }
+            searchGeneration += 1
+            isSearching = false
+            if searchText.trimmed.isEmpty { searchResults = [] }
+        }
+    }
     var searchResults: [HomebrewPackage] = []
     var isLoading: Bool = false
     var filter: PackageFilter = .all
@@ -101,9 +114,12 @@ final class HomebrewViewModel {
     // MARK: - Search
 
     func search() {
+        searchGeneration += 1
+        let generation = searchGeneration
         let query = searchText.trimmed
         guard !query.isEmpty else {
             searchResults = []
+            isSearching = false
             return
         }
 
@@ -112,7 +128,7 @@ final class HomebrewViewModel {
 
         Task {
             do {
-                let results = try await HomebrewService.search(query: query)
+                let results = try await searchPackages(query)
 
                 // Merge with installed state: if a search result matches an installed package,
                 // carry over the isInstalled flag.
@@ -133,11 +149,13 @@ final class HomebrewViewModel {
                 }
 
                 await MainActor.run {
+                    guard self.searchGeneration == generation, self.searchText.trimmed == query else { return }
                     self.searchResults = merged
                     self.isSearching = false
                 }
             } catch {
                 await MainActor.run {
+                    guard self.searchGeneration == generation, self.searchText.trimmed == query else { return }
                     self.errorMessage = "Search failed: \(error.localizedDescription)"
                     self.isSearching = false
                 }

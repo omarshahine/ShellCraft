@@ -1,6 +1,13 @@
 import Foundation
 
 struct ShellConfigWriter {
+    enum KeychainEditError: LocalizedError {
+        case unrecognizedLookup
+
+        var errorDescription: String? {
+            "This lookup's service cannot be safely edited. Its existing account and arguments have been preserved."
+        }
+    }
 
     // MARK: - Modification Types
 
@@ -14,58 +21,42 @@ struct ShellConfigWriter {
     // MARK: - Apply Modifications
 
     /// Applies a batch of modifications to a raw lines array.
-    /// Modifications are sorted and applied in reverse order so that
-    /// line-number shifts from insertions/deletions don't affect earlier entries.
+    /// Indices refer to the original input. Deletion wins over an update;
+    /// insertions follow their original anchor even when that anchor is deleted.
     static func apply(modifications: [Modification], to lines: [String]) -> [String] {
-        var result = lines
-
-        // Sort modifications by their primary line index in descending order
-        // so changes at higher indices are applied first
-        let sorted = modifications.sorted { lhs, rhs in
-            lineIndex(of: lhs) > lineIndex(of: rhs)
-        }
-
-        for modification in sorted {
+        var updates: [Int: String] = [:]
+        var deletions: Set<Int> = []
+        var insertions: [Int: [String]] = [:]
+        var appended: [String] = []
+        for modification in modifications {
             switch modification {
-            case .updateLine(let index, let newContent):
-                guard index >= 0 && index < result.count else { continue }
-                result[index] = newContent
-
+            case .updateLine(let index, let content): updates[index] = content
+            case .deleteLine(let index): deletions.insert(index)
             case .insertAfter(let index, let content):
-                let insertionIndex = min(index + 1, result.count)
-                result.insert(content, at: insertionIndex)
-
-            case .deleteLine(let index):
-                guard index >= 0 && index < result.count else { continue }
-                result.remove(at: index)
-
-            case .appendLine(let content):
-                result.append(content)
+                insertions[max(-1, min(index, lines.count - 1)), default: []].append(content)
+            case .appendLine(let content): appended.append(content)
             }
         }
-
-        return result
-    }
-
-    private static func lineIndex(of modification: Modification) -> Int {
-        switch modification {
-        case .updateLine(let index, _): index
-        case .insertAfter(let index, _): index
-        case .deleteLine(let index): index
-        case .appendLine: Int.max // always last
+        var result = insertions[-1] ?? []
+        for (index, line) in lines.enumerated() {
+            if !deletions.contains(index) { result.append(updates[index] ?? line) }
+            result.append(contentsOf: insertions[index] ?? [])
         }
+        result.append(contentsOf: appended)
+        return result
     }
 
     // MARK: - Line Generation
 
     /// Generates an alias line: `alias name='expansion'`
-    static func generateAliasLine(name: String, expansion: String, enabled: Bool = true) -> String {
+    static func generateAliasLine(name: String, expansion: String, enabled: Bool = true, category: AliasCategory? = nil) -> String {
         let prefix = enabled ? "" : "# "
+        let metadata = category.map { " # shellcraft-category: \($0.rawValue)" } ?? ""
         // Use single quotes unless the expansion contains single quotes
         if expansion.contains("'") {
-            return "\(prefix)alias \(name)=\"\(expansion)\""
+            return "\(prefix)alias \(name)=\"\(expansion)\"\(metadata)"
         }
-        return "\(prefix)alias \(name)='\(expansion)'"
+        return "\(prefix)alias \(name)='\(expansion)'\(metadata)"
     }
 
     /// Generates a commented-out alias line: `# alias name='expansion'`
@@ -75,24 +66,39 @@ struct ShellConfigWriter {
 
     /// Generates a function block
     static func generateFunctionBlock(name: String, body: String) -> String {
-        let indentedBody = body.components(separatedBy: "\n").map { line in
-            line.isEmpty ? "" : "  \(line)"
-        }.joined(separator: "\n")
-        return "\(name)() {\n\(indentedBody)\n}"
+        // Function bodies are shell source: indentation can change heredoc
+        // delimiters and literal contents, so preserve it verbatim.
+        return "\(name)() {\n\(body)\n}"
     }
 
     /// Generates an export line: `export KEY="value"`
-    static func generateExportLine(key: String, value: String) -> String {
-        // If value contains $( ) subshell or variable references, don't quote with single quotes
-        if value.contains("$(") || value.contains("`") {
-            return "export \(key)=\(value)"
-        }
+    static func generateExportLine(key: String, value: String, shellExpression: String? = nil) -> String {
+        if let shellExpression { return "export \(key)=\(shellExpression)" }
+        // Double quotes retain assignment whitespace while allowing the shell
+        // to evaluate variable and command substitutions inside the value.
         return "export \(key)=\"\(value)\""
     }
 
     /// Generates a keychain-derived export line
     static func generateKeychainExportLine(key: String, keychainService: String) -> String {
-        "export \(key)=$(security find-generic-password -s '\(keychainService)' -a \"$USER\" -w)"
+        "export \(key)=\(generateKeychainLookup(service: keychainService))"
+    }
+
+    static func generateKeychainLookup(service: String) -> String {
+        "$(security find-generic-password -s \(service.singleQuoted) -a \"$USER\" -w)"
+    }
+
+    static func editedKeychainLookup(service: String, originalService: String?, originalLookup: String?) throws -> String {
+        if let originalLookup {
+            if service == originalService { return originalLookup }
+            if let argument = ShellLineParser.keychainServiceArgument(in: originalLookup) {
+                var edited = originalLookup
+                edited.replaceSubrange(argument.range, with: service.singleQuoted)
+                return edited
+            }
+            throw KeychainEditError.unrecognizedLookup
+        }
+        return generateKeychainLookup(service: service)
     }
 
     /// Generates a PATH export line from ordered entries.
@@ -129,7 +135,8 @@ struct ShellConfigWriter {
         lines[lineIndex] = generateAliasLine(
             name: alias.name,
             expansion: alias.expansion,
-            enabled: alias.isEnabled
+            enabled: alias.isEnabled,
+            category: alias.categoryOverride
         )
     }
 
@@ -187,7 +194,7 @@ struct ShellConfigWriter {
     static func updateEnvVar(_ envVar: EnvironmentVariable, in lines: inout [String]) {
         let lineIndex = envVar.lineNumber - 1
         guard lineIndex >= 0 && lineIndex < lines.count else { return }
-        lines[lineIndex] = generateExportLine(key: envVar.key, value: envVar.value)
+        lines[lineIndex] = generateExportLine(key: envVar.key, value: envVar.value, shellExpression: envVar.shellExpression)
     }
 
     /// Removes an environment variable at its known line number
