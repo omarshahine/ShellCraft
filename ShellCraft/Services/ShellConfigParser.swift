@@ -22,13 +22,19 @@ struct ShellConfigParser {
     // MARK: - Configuration
 
     static var defaultFiles: [String] {
-        #if DEBUG
-        if let fixture = ProcessInfo.processInfo.environment["SHELLCRAFT_TEST_CONFIG"] { return [fixture] }
-        #endif
+        if let fixture = activeTestFixture { return [fixture] }
         return [
         "~/.zshrc",
         "~/.zprofile"
         ]
+    }
+
+    static var activeTestFixture: String? {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["SHELLCRAFT_TEST_CONFIG"]
+        #else
+        return nil
+        #endif
     }
 
     // MARK: - Full Parse
@@ -73,6 +79,7 @@ struct ShellConfigParser {
         visitedFiles: inout Set<String>
     ) {
         var index = 0
+        let functionRanges = ShellLineParser.functionRanges(in: lines)
 
         while index < lines.count {
             let line = lines[index]
@@ -92,11 +99,12 @@ struct ShellConfigParser {
             }
 
             // Try parsing as function start
-            if let functionName = ShellLineParser.parseFunctionStart(from: line) {
+            if let functionName = ShellLineParser.parseFunctionStart(from: line), let endIndex = functionRanges[index] {
                 let (function, endIndex) = parseFunction(
                     name: functionName,
                     lines: lines,
                     startIndex: index,
+                    endIndex: endIndex,
                     sourceFile: sourceFile
                 )
                 config.functions.append(function)
@@ -162,9 +170,9 @@ struct ShellConfigParser {
         name: String,
         lines: [String],
         startIndex: Int,
+        endIndex: Int,
         sourceFile: String
     ) -> (ShellFunction, endIndex: Int) {
-        let endIndex = ShellLineParser.functionEnd(in: lines, startingAt: startIndex) ?? lines.count - 1
         var bodyLines: [String] = []
         if endIndex == startIndex {
             let line = lines[startIndex]

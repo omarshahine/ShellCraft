@@ -243,7 +243,7 @@ final class EnvVarsViewModel {
                 let variable = EnvironmentVariable(
                     key: parsed.key,
                     value: parsed.value,
-                    sourceFile: "~/.zshrc",
+                    sourceFile: configFiles.first ?? "~/.zshrc",
                     lineNumber: 0,
                     isKeychainDerived: isKeychain
                 )

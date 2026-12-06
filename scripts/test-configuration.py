@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Configuration checks using synthetic projects and mocked Xcode discovery."""
 import os
+import json
 from pathlib import Path
 import plistlib
 import re
@@ -13,6 +14,16 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_ui_scheme_builds_an_isolated_fixture_capable_target(self):
+        project = json.loads(subprocess.check_output(['ruby', '-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.load_file(ARGV.fetch(0)))', str(ROOT / 'project.yml')], text=True))
+        scheme = project['schemes']['ShellCraftUITests']
+        configuration = scheme['test']['config']
+        self.assertEqual(project['configs'][configuration], 'debug')
+        app = project['targets']['ShellCraft']['settings']
+        self.assertNotEqual(app['configs'][configuration]['PRODUCT_BUNDLE_IDENTIFIER'], app['base']['PRODUCT_BUNDLE_IDENTIFIER'])
+        self.assertEqual(scheme['test']['targets'], ['ShellCraftUITests'])
+        self.assertEqual(project['schemes']['ShellCraft']['test']['targets'], ['ShellCraftTests'])
+
     def test_local_version_prompt_reads_quoted_build_number(self):
         source = (ROOT / 'release.sh').read_text()
         function = source[source.index('prompt_version() {'):source.index('update_version() {')]

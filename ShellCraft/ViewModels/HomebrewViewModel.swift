@@ -23,7 +23,14 @@ final class HomebrewViewModel {
     // MARK: - Published State
 
     var packages: [HomebrewPackage] = []
-    var searchText: String = ""
+    var searchText: String = "" {
+        didSet {
+            guard searchText != oldValue else { return }
+            searchGeneration += 1
+            isSearching = false
+            if searchText.trimmed.isEmpty { searchResults = [] }
+        }
+    }
     var searchResults: [HomebrewPackage] = []
     var isLoading: Bool = false
     var filter: PackageFilter = .all

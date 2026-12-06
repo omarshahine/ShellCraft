@@ -112,7 +112,7 @@ final class ShellFunctionsViewModel {
         let function = ShellFunction(
             name: name,
             body: body,
-            sourceFile: "~/.zshrc",
+            sourceFile: configFiles.first ?? "~/.zshrc",
             lineRange: 0...0, // will be assigned on save
             description: description
         )
@@ -201,7 +201,7 @@ final class ShellFunctionsViewModel {
                 let function = ShellFunction(
                     name: name,
                     body: body,
-                    sourceFile: "~/.zshrc",
+                    sourceFile: configFiles.first ?? "~/.zshrc",
                     lineRange: 0...0,
                     description: description
                 )
@@ -215,6 +215,7 @@ final class ShellFunctionsViewModel {
     /// Parses function blocks from imported content.
     private func parseFunctionsFromContent(_ content: String) -> [(name: String, body: String, description: String)] {
         let lines = content.components(separatedBy: "\n")
+        let ranges = ShellLineParser.functionRanges(in: lines)
         var results: [(String, String, String)] = []
         var index = 0
 
@@ -231,7 +232,7 @@ final class ShellFunctionsViewModel {
                     }
                 }
 
-                guard let end = ShellLineParser.functionEnd(in: lines, startingAt: index) else {
+                guard let end = ranges[index] else {
                     errorMessage = "Import contains an incomplete or invalid function block."
                     return []
                 }

@@ -1,17 +1,29 @@
 import XCTest
 
 final class SweepTests: XCTestCase {
+    private enum FixtureConfigurationError: Error { case requiresDebugConfiguration }
+
+    private func requireFixtureConfiguration() throws {
+        #if !DEBUG
+        throw FixtureConfigurationError.requiresDebugConfiguration
+        #endif
+    }
+
     @MainActor func testDisabledAliasIsSavedAndFailureRetainsUnsavedState() throws {
+        try requireFixtureConfiguration()
         continueAfterFailure = false
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: fixture)
         }
-        // Run this target with a distinct app bundle ID to leave the user's app alone.
-        let app = XCUIApplication(bundleIdentifier: "com.example.ShellCraftSweep")
+        // The UI-test scheme builds a separate app identifier and Debug fixture mode.
+        let app = XCUIApplication()
         app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
         app.launch()
         defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10), "Refusing to edit without fixture mode")
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
         XCTAssertTrue(app.buttons["Add Alias"].waitForExistence(timeout: 10))
         app.buttons["Add Alias"].click()
         let sheet = app.sheets.firstMatch
@@ -48,13 +60,17 @@ final class SweepTests: XCTestCase {
     }
 
     @MainActor func testEnvironmentEditorAcceptsEmptyAndPreservesWhitespace() throws {
+        try requireFixtureConfiguration()
         continueAfterFailure = false
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let app = XCUIApplication(bundleIdentifier: "com.example.ShellCraftSweep")
+        let app = XCUIApplication()
         app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
         app.launch()
         defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10), "Refusing to edit without fixture mode")
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
         app.staticTexts["Environment"].click()
         app.buttons["Add Variable"].click()
         let sheet = app.sheets.firstMatch

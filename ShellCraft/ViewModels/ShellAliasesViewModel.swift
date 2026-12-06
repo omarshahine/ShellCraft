@@ -226,7 +226,7 @@ final class ShellAliasesViewModel {
                 let alias = ShellAlias(
                     name: parsed.name,
                     expansion: parsed.expansion,
-                    sourceFile: "~/.zshrc",
+                    sourceFile: configFiles.first ?? "~/.zshrc",
                     lineNumber: 0,
                     category: category,
                     isEnabled: parsed.enabled

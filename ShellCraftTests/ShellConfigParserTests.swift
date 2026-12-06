@@ -39,7 +39,8 @@ final class ShellConfigParserTests: XCTestCase {
         let model = ShellAliasesViewModel(files: [url.path])
         model.load()
         model.add(name: "sample", expansion: "echo sample", category: .network, isEnabled: false)
-        model.aliases[0].sourceFile = url.path
+        XCTAssertEqual(model.aliases[0].sourceFile, url.path)
+        guard model.aliases[0].sourceFile == url.path else { return }
         XCTAssertEqual(model.aliases[0].category, .network)
         XCTAssertFalse(model.aliases[0].isEnabled)
         model.save()
@@ -57,7 +58,8 @@ final class ShellConfigParserTests: XCTestCase {
         let model = ShellFunctionsViewModel(files: [url.path])
         model.load()
         model.add(name: "sample", body: "echo sample")
-        model.functions[0].sourceFile = url.path
+        XCTAssertEqual(model.functions[0].sourceFile, url.path)
+        guard model.functions[0].sourceFile == url.path else { return }
         model.save()
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.functions.first?.body, "echo sample")
@@ -73,7 +75,8 @@ final class ShellConfigParserTests: XCTestCase {
         let model = EnvVarsViewModel(files: [url.path])
         model.load()
         model.add(key: "SAMPLE", value: " sample ")
-        model.variables[0].sourceFile = url.path
+        XCTAssertEqual(model.variables[0].sourceFile, url.path)
+        guard model.variables[0].sourceFile == url.path else { return }
         model.save()
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.variables.first?.value, " sample ")
@@ -89,35 +92,98 @@ final class ShellConfigParserTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let alias = ShellAliasesViewModel(files: [directory.path])
         alias.add(name: "sample", expansion: "echo sample")
-        alias.aliases[0].sourceFile = directory.path
+        XCTAssertEqual(alias.aliases[0].sourceFile, directory.path)
+        guard alias.aliases[0].sourceFile == directory.path else { return }
         alias.save()
         XCTAssertNotNil(alias.errorMessage)
         XCTAssertTrue(alias.hasUnsavedChanges)
         let function = ShellFunctionsViewModel(files: [directory.path])
         function.add(name: "sample", body: "echo sample")
-        function.functions[0].sourceFile = directory.path
+        XCTAssertEqual(function.functions[0].sourceFile, directory.path)
+        guard function.functions[0].sourceFile == directory.path else { return }
         function.save()
         XCTAssertNotNil(function.errorMessage)
         XCTAssertTrue(function.hasUnsavedChanges)
         let env = EnvVarsViewModel(files: [directory.path])
         env.add(key: "SAMPLE", value: "sample")
-        env.variables[0].sourceFile = directory.path
+        XCTAssertEqual(env.variables[0].sourceFile, directory.path)
+        guard env.variables[0].sourceFile == directory.path else { return }
         env.save()
         XCTAssertNotNil(env.errorMessage)
         XCTAssertTrue(env.hasUnsavedChanges)
     }
 
     @MainActor func testFunctionDeleteAndEditUseOriginalRanges() throws {
-        let url = try fixture("first() {\n  echo first\n}\nsecond() {\n  echo second\n}\n")
+        let url = try fixture("# before\nfirst() {\n  echo first\n}\n# between\nsecond() {\n  echo second\n}\nalias after='echo after'\n")
         let model = ShellFunctionsViewModel(files: [url.path])
         model.load()
-        var first = try XCTUnwrap(model.functions.first)
-        first.body = "echo changed"
-        model.update(first)
-        model.delete(model.functions[1])
+        var second = model.functions[1]
+        second.body = "echo changed"
+        model.update(second)
+        model.delete(try XCTUnwrap(model.functions.first))
         model.save()
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.functions.map(\.body), ["echo changed"])
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# before\n# between\nsecond() {\n  echo changed\n}\nalias after='echo after'\n")
+    }
+
+    @MainActor func testImportsUseConfiguredDestination() throws {
+        let aliasesURL = try fixture()
+        let aliases = ShellAliasesViewModel(files: [aliasesURL.path])
+        aliases.applyImport("alias imported='echo imported'")
+        XCTAssertEqual(aliases.aliases.first?.sourceFile, aliasesURL.path)
+        // Never save until ownership is positively verified, including on old code.
+        guard aliases.aliases.first?.sourceFile == aliasesURL.path else { return }
+        aliases.save()
+        XCTAssertNil(aliases.errorMessage)
+        XCTAssertEqual(aliases.aliases.first?.name, "imported")
+
+        let functionsURL = try fixture()
+        let functions = ShellFunctionsViewModel(files: [functionsURL.path])
+        functions.applyImport("imported() { echo imported; }")
+        XCTAssertEqual(functions.functions.first?.sourceFile, functionsURL.path)
+        guard functions.functions.first?.sourceFile == functionsURL.path else { return }
+        functions.save()
+        XCTAssertNil(functions.errorMessage)
+        XCTAssertEqual(functions.functions.first?.name, "imported")
+
+        let envURL = try fixture()
+        let env = EnvVarsViewModel(files: [envURL.path])
+        env.applyImport("export IMPORTED=sample")
+        XCTAssertEqual(env.variables.first?.sourceFile, envURL.path)
+        guard env.variables.first?.sourceFile == envURL.path else { return }
+        env.save()
+        XCTAssertNil(env.errorMessage)
+        XCTAssertEqual(env.variables.first?.value, "sample")
+    }
+
+    func testInvalidFunctionDoesNotOwnFollowingConfiguration() throws {
+        let url = try fixture("broken() {\n  if true; then\n    echo missing_fi\n}\nalias retained='echo retained'\nvalid() { echo valid; }\n")
+        let config = try ShellConfigParser.parseSingleFile(url.path)
+        XCTAssertEqual(config.functions.map(\.name), ["valid"])
+        XCTAssertEqual(config.aliases.map(\.name), ["retained"])
+        XCTAssertEqual(config.functions.first?.lineRange, 6...6)
+    }
+
+    func testFunctionCandidatesAreValidatedInOneBatch() {
+        let lines = (0..<1000).map { "sample\($0)() { echo ${VALUE}; }" }
+        var batches = 0
+        let ranges = ShellLineParser.functionRanges(in: lines) { blocks in
+            batches += 1
+            XCTAssertEqual(blocks.count, 1000)
+            return Set(blocks.keys)
+        }
+        XCTAssertEqual(batches, 1)
+        XCTAssertEqual(ranges.count, 1000)
+        XCTAssertEqual(ranges[999], 999)
+    }
+
+    func testFunctionBoundariesRespectHereDocumentsAndQuotedBraces() throws {
+        let url = try fixture("sample() {\n  cat <<'END'\n}\nEND\n  echo '}'\n}\nalias retained='echo retained'\n")
+        let config = try ShellConfigParser.parseSingleFile(url.path)
+        XCTAssertEqual(config.functions.first?.lineRange, 1...6)
+        XCTAssertEqual(config.functions.first?.body, "  cat <<'END'\n}\nEND\n  echo '}'")
+        XCTAssertEqual(config.aliases.first?.name, "retained")
     }
 
     func testRapidBackupsAndRestoreOldestAtRetentionLimit() throws {
@@ -164,6 +230,9 @@ final class ShellConfigParserTests: XCTestCase {
     }
 
     func testSourceParsesOnlyFirstShellWord() {
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source "/tmp/a\b""#), #"/tmp/a\b"#)
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source "/tmp/a\\b""#), #"/tmp/a\b"#)
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source /tmp/a\ b"#), "/tmp/a b")
         XCTAssertEqual(ShellLineParser.parseSource(from: "source '/tmp/config # one' arg # comment"), "/tmp/config # one")
         XCTAssertEqual(ShellLineParser.parseSource(from: ". /tmp/config\\ two; echo done"), "/tmp/config two")
         XCTAssertEqual(ShellLineParser.parseSource(from: "[ -f /tmp/config ] && source /tmp/config # comment"), "/tmp/config")
@@ -190,11 +259,25 @@ final class ShellConfigParserTests: XCTestCase {
         model.search()
         await search.waitForRequest("cleared")
         model.searchText = ""
-        model.search()
+        XCTAssertFalse(model.isSearching, "Clearing without Return must stop the spinner")
         await search.finish("cleared")
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertTrue(model.searchResults.isEmpty)
         XCTAssertFalse(model.isSearching)
+    }
+
+    @MainActor func testEditingQueryWithoutSubmittingInvalidatesSearch() async throws {
+        let search = SweepSearchFixture()
+        let model = HomebrewViewModel(searchPackages: { try await search.run($0) })
+        model.searchText = "old"
+        model.search()
+        await search.waitForRequest("old")
+        model.searchText = "edited"
+        XCTAssertFalse(model.isSearching)
+        await search.finish("old")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(model.searchResults.isEmpty)
+        XCTAssertNil(model.errorMessage)
     }
 
     @MainActor func testCustomToolInstallationIsSerialized() async throws {

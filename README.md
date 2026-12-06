@@ -69,23 +69,31 @@ converter per process; it does not change `xcode-select` or `.xcode-version`.
 
 ### Regression checks
 
-Run the unit suite and configuration checks from the repository root:
+Follow [the Xcode workflow guide](Documentation/Development/Xcode-Golden-Path.md):
+use native Xcode MCP `RunAllTests` with the `ShellCraft` scheme for unit tests,
+or `ShellCraftUITests` for UI tests. If native testing is unavailable, use the
+pinned XcodeBuildMCP macOS test operation with the same scheme. Direct
+`xcodebuild` below is a last-resort fallback after both supported routes are
+unavailable, or for an explicitly authorized CLI-only validation run.
 
 ```sh
 xcodebuild test -project ShellCraft.xcodeproj -scheme ShellCraft \
   -destination 'platform=macOS' -only-testing:ShellCraftTests CODE_SIGNING_ALLOWED=NO
 python3 scripts/test-configuration.py
-bash -n scripts/finalize-project.sh release.sh
+bash -n scripts/finalize-project.sh
+bash -n release.sh
 ```
 
-The macOS UI tests use synthetic configuration files. Run them with an isolated
-bundle identifier so they do not terminate an installed copy of ShellCraft:
+The dedicated `ShellCraftUITests` scheme uses the `UITesting` configuration,
+which builds an isolated application identifier. Tests launch that target and
+verify fixture mode before editing, so a Release build fails closed. Use the
+same supported MCP test routing above, or this last-resort CLI fallback:
 
 ```sh
-xcodebuild test -project ShellCraft.xcodeproj -scheme ShellCraft \
+xcodebuild test -project ShellCraft.xcodeproj -scheme ShellCraftUITests \
   -destination 'platform=macOS' -only-testing:ShellCraftUITests \
   -derivedDataPath /tmp/ShellCraft-sweep-ui \
-  PRODUCT_BUNDLE_IDENTIFIER=com.example.ShellCraftSweep CODE_SIGNING_ALLOWED=NO
+  CODE_SIGNING_ALLOWED=NO
 ```
 
 ## Architecture
