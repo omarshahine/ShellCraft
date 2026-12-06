@@ -75,30 +75,13 @@ final class EnvVarsViewModel {
                 let savedIDs = Set(savedSnapshot.map(\.id))
                 for variable in fileVars where savedIDs.contains(variable.id) {
                     if let original = savedSnapshot.first(where: { $0.id == variable.id }) {
+                        guard variable != original else { continue }
                         let lineIndex = original.lineNumber - 1
                         let newLine: String
-                        if variable.isKeychainDerived {
-                            // Keychain-derived vars: if only the key changed, regenerate
-                            // the keychain export with the conventional service name.
-                            // The value contains the $(security ...) command substitution
-                            // which generateExportLine preserves (it detects $( and skips quoting).
-                            if variable.key != original.key {
-                                let serviceName = "env/\(variable.key)"
-                                newLine = ShellConfigWriter.generateKeychainExportLine(
-                                    key: variable.key,
-                                    keychainService: serviceName
-                                )
-                            } else {
-                                newLine = ShellConfigWriter.generateExportLine(
-                                    key: variable.key,
-                                    value: variable.value
-                                )
-                            }
+                        if variable.isKeychainDerived && variable.key != original.key {
+                            newLine = ShellConfigWriter.generateKeychainExportLine(key: variable.key, keychainService: "env/\(variable.key)")
                         } else {
-                            newLine = ShellConfigWriter.generateExportLine(
-                                key: variable.key,
-                                value: variable.value
-                            )
+                            newLine = ShellConfigWriter.generateExportLine(key: variable.key, value: variable.value, shellExpression: variable.shellExpression)
                         }
                         modifications.append(.updateLine(lineIndex, newLine))
                     }
@@ -116,7 +99,7 @@ final class EnvVarsViewModel {
                 // Append new variables
                 let newVars = fileVars.filter { !savedIDs.contains($0.id) }
                 for newVar in newVars {
-                    if newVar.isKeychainDerived {
+                    if newVar.isKeychainDerived && newVar.shellExpression == nil {
                         let serviceName = "env/\(newVar.key)"
                         let line = ShellConfigWriter.generateKeychainExportLine(
                             key: newVar.key,
@@ -126,12 +109,14 @@ final class EnvVarsViewModel {
                     } else {
                         let line = ShellConfigWriter.generateExportLine(
                             key: newVar.key,
-                            value: newVar.value
+                            value: newVar.value,
+                            shellExpression: newVar.shellExpression
                         )
                         modifications.append(.appendLine(line))
                     }
                 }
 
+                guard !modifications.isEmpty else { continue }
                 lines = ShellConfigWriter.apply(modifications: modifications, to: lines)
                 try ShellConfigWriter.writeLines(lines, to: file)
             }
@@ -151,7 +136,8 @@ final class EnvVarsViewModel {
             value: value,
             sourceFile: configFiles.first ?? "~/.zshrc",
             lineNumber: 0,
-            isKeychainDerived: isKeychain
+            isKeychainDerived: isKeychain,
+            shellExpression: isKeychain ? value : nil
         )
         variables.append(variable)
         markDirty()
@@ -180,7 +166,8 @@ final class EnvVarsViewModel {
     func exportData() -> String {
         var output = ImportExportService.shellHeader(section: "Environment Variables")
         for variable in variables where variable.key != "PATH" {
-            if variable.isKeychainDerived {
+            let renamedKeychain = savedSnapshot.contains { $0.id == variable.id && $0.key != variable.key }
+            if variable.isKeychainDerived && (variable.shellExpression == nil || renamedKeychain) {
                 output += ShellConfigWriter.generateKeychainExportLine(
                     key: variable.key,
                     keychainService: "env/\(variable.key)"
@@ -188,7 +175,8 @@ final class EnvVarsViewModel {
             } else {
                 output += ShellConfigWriter.generateExportLine(
                     key: variable.key,
-                    value: variable.value
+                    value: variable.value,
+                    shellExpression: variable.shellExpression
                 ) + "\n"
             }
         }
@@ -206,7 +194,7 @@ final class EnvVarsViewModel {
                   parsed.key != "PATH" else { continue }
 
             if let existing = variables.first(where: { $0.key == parsed.key }) {
-                if existing.value != parsed.value {
+                if existing.value != parsed.value || existing.shellExpression != parsed.expression {
                     updatedItems.append(parsed.key)
                 } else {
                     unchanged += 1
@@ -238,6 +226,7 @@ final class EnvVarsViewModel {
 
             if let index = variables.firstIndex(where: { $0.key == parsed.key }) {
                 variables[index].value = parsed.value
+                variables[index].shellExpression = parsed.expression
                 variables[index].isKeychainDerived = isKeychain
             } else {
                 let variable = EnvironmentVariable(
@@ -245,7 +234,8 @@ final class EnvVarsViewModel {
                     value: parsed.value,
                     sourceFile: configFiles.first ?? "~/.zshrc",
                     lineNumber: 0,
-                    isKeychainDerived: isKeychain
+                    isKeychainDerived: isKeychain,
+                    shellExpression: parsed.expression
                 )
                 variables.append(variable)
             }

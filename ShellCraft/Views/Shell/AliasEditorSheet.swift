@@ -8,7 +8,7 @@ struct AliasEditorSheet: View {
 
     @State private var name: String
     @State private var expansion: String
-    @State private var category: AliasCategory
+    @State private var category: AliasCategory?
     @State private var isEnabled: Bool
     @State private var validationError: String? = nil
 
@@ -19,7 +19,7 @@ struct AliasEditorSheet: View {
         self.onSave = onSave
         _name = State(initialValue: alias?.name ?? "")
         _expansion = State(initialValue: alias?.expansion ?? "")
-        _category = State(initialValue: alias?.category ?? .general)
+        _category = State(initialValue: alias?.category)
         _isEnabled = State(initialValue: alias?.isEnabled ?? true)
     }
 
@@ -60,8 +60,9 @@ struct AliasEditorSheet: View {
 
                 Section {
                     Picker("Category", selection: $category) {
+                        Text("Automatic").tag(nil as AliasCategory?)
                         ForEach(AliasCategory.allCases) { cat in
-                            Text(cat.rawValue).tag(cat)
+                            Text(cat.rawValue).tag(Optional(cat))
                         }
                     }
                     .pickerStyle(.menu)
@@ -138,11 +139,7 @@ struct AliasEditorSheet: View {
 
         validationError = nil
 
-        // Auto-infer category if still general and user didn't change it
-        var finalCategory = category
-        if category == .general {
-            finalCategory = AliasCategory.infer(from: trimmedName, expansion: expansion.trimmed)
-        }
+        let finalCategory = AliasCategory.resolved(selection: category, name: trimmedName, expansion: expansion.trimmed)
 
         onSave(trimmedName, expansion.trimmed, finalCategory, isEnabled)
         dismiss()

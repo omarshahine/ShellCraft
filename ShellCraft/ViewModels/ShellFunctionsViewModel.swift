@@ -68,35 +68,43 @@ final class ShellFunctionsViewModel {
                 var lines = try rawLines[file] ?? FileIOService.readLinesIfPresent(at: file)
 
                 let savedIDs = Set(savedSnapshot.map(\.id))
-                // Edit original ranges from bottom to top, including deletions,
-                // so neither operation shifts the next function's source range.
-                for original in savedSnapshot.filter({ $0.sourceFile == file }).sorted(by: { $0.lineRange.lowerBound > $1.lineRange.lowerBound }) {
+                var modifications: [ShellConfigWriter.Modification] = []
+                // Every index refers to the loaded source. The shared writer
+                // applies replacements, deletions and insertions in one plan.
+                for original in savedSnapshot where original.sourceFile == file {
                     let start = original.lineRange.lowerBound - 1
                     let end = original.lineRange.upperBound - 1
                     guard start >= 0 && end < lines.count else { continue }
                     if let function = fileFunctions.first(where: { $0.id == original.id }) {
                         if function.name != original.name || function.body != original.body {
                             let block = ShellConfigWriter.generateFunctionBlock(name: function.name, body: function.body)
-                            lines.replaceSubrange(start...end, with: block.components(separatedBy: "\n"))
+                            modifications.append(.updateLine(start, block))
+                            if start < end {
+                                for index in (start + 1)...end { modifications.append(.deleteLine(index)) }
+                            }
                         }
-                        if !function.description.isEmpty && start > 0 && lines[start - 1].trimmed.hasPrefix("#") {
-                            lines[start - 1] = "# \(function.description)"
+                        if function.description != original.description {
+                            let hasComment = start > 0 && lines[start - 1].trimmed.hasPrefix("#")
+                            if hasComment {
+                                if function.description.isEmpty { modifications.append(.deleteLine(start - 1)) }
+                                else { modifications.append(.updateLine(start - 1, "# \(function.description)")) }
+                            } else if !function.description.isEmpty {
+                                modifications.append(.insertAfter(start - 1, "# \(function.description)"))
+                            }
                         }
                     } else {
-                        lines.removeSubrange(start...end)
+                        for index in start...end { modifications.append(.deleteLine(index)) }
                     }
                 }
 
-                // Append new functions
-                let newFunctions = fileFunctions.filter { !savedIDs.contains($0.id) }
-                for function in newFunctions {
-                    ShellConfigWriter.appendFunction(
-                        name: function.name,
-                        body: function.body,
-                        description: function.description,
-                        to: &lines
-                    )
+                for function in fileFunctions where !savedIDs.contains(function.id) {
+                    var block = "\n"
+                    if !function.description.isEmpty { block += "# \(function.description)\n" }
+                    block += ShellConfigWriter.generateFunctionBlock(name: function.name, body: function.body)
+                    modifications.append(.appendLine(block))
                 }
+                guard !modifications.isEmpty else { continue }
+                lines = ShellConfigWriter.apply(modifications: modifications, to: lines)
 
                 try ShellConfigWriter.writeLines(lines, to: file)
             }

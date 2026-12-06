@@ -65,7 +65,8 @@ struct ShellConfigWriter {
     }
 
     /// Generates an export line: `export KEY="value"`
-    static func generateExportLine(key: String, value: String) -> String {
+    static func generateExportLine(key: String, value: String, shellExpression: String? = nil) -> String {
+        if let shellExpression { return "export \(key)=\(shellExpression)" }
         // Double quotes retain assignment whitespace while allowing the shell
         // to evaluate variable and command substitutions inside the value.
         return "export \(key)=\"\(value)\""
@@ -169,7 +170,7 @@ struct ShellConfigWriter {
     static func updateEnvVar(_ envVar: EnvironmentVariable, in lines: inout [String]) {
         let lineIndex = envVar.lineNumber - 1
         guard lineIndex >= 0 && lineIndex < lines.count else { return }
-        lines[lineIndex] = generateExportLine(key: envVar.key, value: envVar.value)
+        lines[lineIndex] = generateExportLine(key: envVar.key, value: envVar.value, shellExpression: envVar.shellExpression)
     }
 
     /// Removes an environment variable at its known line number

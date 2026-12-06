@@ -38,6 +38,10 @@ enum AliasCategory: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static func resolved(selection: AliasCategory?, name: String, expansion: String) -> AliasCategory {
+        selection ?? infer(from: name, expansion: expansion)
+    }
+
     static func infer(from name: String, expansion: String) -> AliasCategory {
         let combined = (name + " " + expansion).lowercased()
         if combined.contains("git") || combined.contains("gco") || combined.contains("gst") {

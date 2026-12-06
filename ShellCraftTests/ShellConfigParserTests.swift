@@ -24,6 +24,137 @@ private actor SweepSearchFixture {
 
 final class ShellConfigParserTests: XCTestCase {
 
+    @MainActor func testEnvironmentEditsPreserveExistingShellExpressions() throws {
+        let original = "export CACHE=~/cache/$(printf host)\nexport OTHER='old'\n"
+        let url = try fixture(original)
+        let model = EnvVarsViewModel(files: [url.path])
+        model.load()
+        var other = model.variables[1]
+        other.value = "new"
+        model.update(other)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix("export CACHE=~/cache/$(printf host)\n"))
+        var cache = try XCTUnwrap(model.variables.first)
+        cache.key = "RENAMED"
+        model.update(cache)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("export RENAMED=~/cache/$(printf host)\n"))
+        XCTAssertTrue(model.exportData().contains("export RENAMED=~/cache/$(printf host)\n"))
+        cache = try XCTUnwrap(model.variables.first)
+        cache.value = " $(printf value) "
+        model.update(cache)
+        model.save()
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("export RENAMED=\" $(printf value) \""))
+    }
+
+    func testDollarQuotedStringDoesNotHideFollowingFunction() throws {
+        let content = ["sample() {", #"  print $'can\'t'"#, "}", "following() { echo following; }"].joined(separator: "\n")
+        let url = try fixture(content)
+        XCTAssertEqual(try ShellConfigParser.parseSingleFile(url.path).functions.map(\.name), ["sample", "following"])
+    }
+
+    func testRejectedFunctionBodyIsNotTopLevelConfiguration() throws {
+        let root = try fixture()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let sourced = root.appendingPathComponent("sourced")
+        try "alias hidden='echo hidden'".write(to: sourced, atomically: true, encoding: .utf8)
+        let configURL = root.appendingPathComponent("config")
+        let content = "broken() {\nif true; then\nexport INSIDE=sample\nalias internal='echo internal'\nsource '\(sourced.path)'\n}\nexport OUTSIDE=sample\nfollowing() { echo following; }\n"
+        try content.write(to: configURL, atomically: true, encoding: .utf8)
+        let config = try ShellConfigParser.parseSingleFile(configURL.path)
+        XCTAssertEqual(config.environmentVariables.map(\.key), ["OUTSIDE"])
+        XCTAssertTrue(config.aliases.isEmpty)
+        XCTAssertNil(config.rawLines[sourced.path])
+        XCTAssertEqual(config.functions.map(\.name), ["following"])
+    }
+
+    @MainActor func testAliasCategoryOnlyChangeRoundTripsThroughViewModels() throws {
+        let sourceURL = try fixture("alias sample='echo sample'\n")
+        let source = ShellAliasesViewModel(files: [sourceURL.path])
+        source.load()
+        var alias = try XCTUnwrap(source.aliases.first)
+        alias.category = .network
+        source.update(alias)
+        let exported = source.exportData()
+        XCTAssertTrue(exported.contains("# shellcraft-category: Network"))
+        let targetURL = try fixture("alias sample='echo sample'\n")
+        let target = ShellAliasesViewModel(files: [targetURL.path])
+        target.load()
+        let preview = target.previewImport(exported)
+        XCTAssertEqual(preview.updatedItems, ["sample"])
+        XCTAssertEqual(preview.unchangedCount, 0)
+        target.applyImport(exported)
+        XCTAssertEqual(target.aliases.first?.category, .network)
+        target.save()
+        XCTAssertNil(target.errorMessage)
+        let reloaded = ShellAliasesViewModel(files: [targetURL.path])
+        reloaded.load()
+        XCTAssertEqual(reloaded.aliases.first?.category, .network)
+    }
+
+    @MainActor func testExplicitGeneralCategoryIsDistinctFromAutomaticInference() throws {
+        XCTAssertEqual(AliasCategory.resolved(selection: nil, name: "sample", expansion: "git status"), .git)
+        let selected = AliasCategory.resolved(selection: .general, name: "sample", expansion: "git status")
+        XCTAssertEqual(selected, .general)
+        let url = try fixture()
+        let model = ShellAliasesViewModel(files: [url.path])
+        model.add(name: "sample", expansion: "git status", category: selected)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.aliases.first?.category, .general)
+        XCTAssertTrue(model.exportData().contains("# shellcraft-category: General"))
+    }
+
+    @MainActor func testFunctionDescriptionPlanPreservesHeadingsAndHandlesClear() throws {
+        let url = try fixture("## heading\nfirst() { echo first; }\nsecond() { echo second; }\n")
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var second = model.functions[1]
+        second.description = "Second description"
+        second.body = "echo changed\necho again"
+        model.update(second)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix("## heading\nfirst() { echo first; }"))
+        XCTAssertEqual(model.functions.last?.description, "Second description")
+        second = try XCTUnwrap(model.functions.last)
+        second.description = ""
+        model.update(second)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("# Second description"))
+        XCTAssertEqual(model.functions.last?.body, "echo changed\necho again")
+    }
+
+    @MainActor func testEnvironmentImportRetainsQuotedAndUnquotedExpressionSyntax() throws {
+        let url = try fixture()
+        let model = EnvVarsViewModel(files: [url.path])
+        let input = "export EXPANDED=~/cache/$(printf host)\nexport LITERAL='~/cache/$(printf host)'\n"
+        model.applyImport(input)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.exportData().contains(input))
+        XCTAssertEqual(model.previewImport(input).unchangedCount, 2)
+        let changedQuote = "export EXPANDED='~/cache/$(printf host)'"
+        XCTAssertEqual(model.previewImport(changedQuote).updatedItems, ["EXPANDED"])
+    }
+
+    @MainActor func testKeychainRenameExportMatchesSave() throws {
+        let url = try fixture("export FIRST=$(security find-generic-password -s 'env/FIRST' -a \"$USER\" -w)\n")
+        let model = EnvVarsViewModel(files: [url.path])
+        model.load()
+        var variable = try XCTUnwrap(model.variables.first)
+        variable.key = "SECOND"
+        model.update(variable)
+        let expected = ShellConfigWriter.generateKeychainExportLine(key: "SECOND", keychainService: "env/SECOND")
+        XCTAssertTrue(model.exportData().contains(expected))
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(expected))
+    }
+
     private func fixture(_ content: String? = nil) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-test-" + UUID().uuidString)
         if let content { try content.write(to: url, atomically: true, encoding: .utf8) }
@@ -184,7 +315,7 @@ final class ShellConfigParserTests: XCTestCase {
     }
 
     @MainActor func testUnchangedHeredocRangeIsNotRegenerated() throws {
-        let block = "sample() {\n  cat <<'END'\n  literal indentation\nEND\n}\n"
+        let block = "## heading\nsample() {\n  cat <<'END'\n  literal indentation\nEND\n}\n"
         let url = try fixture(block + "other() { echo other; }\n")
         let model = ShellFunctionsViewModel(files: [url.path])
         model.load()

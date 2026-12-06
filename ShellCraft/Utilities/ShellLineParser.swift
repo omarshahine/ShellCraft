@@ -90,12 +90,13 @@ struct ShellLineParser {
     }
 
     /// Tries to parse an export from a line
-    static func parseExport(from line: String) -> (key: String, value: String)? {
-        let trimmedLine = line.trimmed
+    static func parseExport(from line: String) -> (key: String, value: String, expression: String)? {
+        // Preserve trailing shell syntax for key-only edits and export/import.
+        let trimmedLine = String(line.drop(while: { $0 == " " || $0 == "\t" }))
         guard let match = trimmedLine.wholeMatch(of: exportPattern) else { return nil }
         let key = String(match.1)
         let value = unquote(String(match.2))
-        return (key, value)
+        return (key, value, String(match.2))
     }
 
     /// Tries to parse a source/dot command and return the resolved file path.
@@ -173,6 +174,18 @@ struct ShellLineParser {
         in lines: [String],
         validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
     ) -> [Int: Int] {
+        functionBoundaries(in: lines, validate: validate).validated
+    }
+
+    struct FunctionBoundaries {
+        var lexical: [Int: Int]
+        var validated: [Int: Int]
+    }
+
+    static func functionBoundaries(
+        in lines: [String],
+        validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
+    ) -> FunctionBoundaries {
         var candidates: [Int: Int] = [:]
         var index = 0
         while index < lines.count {
@@ -181,11 +194,11 @@ struct ShellLineParser {
             candidates[index] = end
             index = end + 1
         }
-        guard !candidates.isEmpty else { return [:] }
+        guard !candidates.isEmpty else { return FunctionBoundaries(lexical: [:], validated: [:]) }
         var content: [Int: String] = [:]
         for (start, end) in candidates { content[start] = lines[start...end].joined(separator: "\n") + "\n" }
         let valid = validate(content)
-        return candidates.filter { valid.contains($0.key) }
+        return FunctionBoundaries(lexical: candidates, validated: candidates.filter { valid.contains($0.key) })
     }
 
     /// Quoting, escapes, comments, parameter braces and heredocs participate in
@@ -194,6 +207,8 @@ struct ShellLineParser {
         var depth = 0
         var quote: Character?
         var escaped = false
+        var dollarQuoted = false
+        var dollarPrefix = false
         var heredocs: [(String, Bool)] = []
         var arithmeticDepth = 0
         var arithmeticBracketDepth = 0
@@ -209,10 +224,16 @@ struct ShellLineParser {
             var wordStart = true
             while index < chars.count {
                 let char = chars[index]
+                let unescapedDollar = char == "$" && !escaped && quote == nil
                 if escaped { escaped = false }
-                else if char == "\\" && quote != "'" { escaped = true }
-                else if let current = quote { if char == current { quote = nil } }
-                else if char == "\"" || char == "'" || char == "`" { quote = char }
+                else if char == "\\" && (quote != "'" || dollarQuoted) { escaped = true }
+                else if let current = quote {
+                    if char == current { quote = nil; dollarQuoted = false }
+                }
+                else if char == "\"" || char == "'" || char == "`" {
+                    quote = char
+                    dollarQuoted = char == "'" && dollarPrefix
+                }
                 else if arithmeticBracketDepth > 0 {
                     if char == "[" { arithmeticBracketDepth += 1 }
                     if char == "]" { arithmeticBracketDepth -= 1 }
@@ -224,6 +245,7 @@ struct ShellLineParser {
                 }
                 else if char == "(" && index + 1 < chars.count && chars[index + 1] == "(" && (wordStart || (index > 0 && chars[index - 1] == "$")) {
                     arithmeticDepth = 2
+                    dollarPrefix = false
                     index += 2
                     continue
                 }
@@ -255,10 +277,12 @@ struct ShellLineParser {
                     if depth == 0 { return lineIndex }
                 }
                 wordStart = char.isWhitespace || ";&|()".contains(char)
+                dollarPrefix = unescapedDollar
                 index += 1
             }
             // A backslash-newline continues the current shell word.
             escaped = false
+            dollarPrefix = false
         }
         return nil
     }

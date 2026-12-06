@@ -130,7 +130,7 @@ final class ShellAliasesViewModel {
     // MARK: - CRUD
 
     func add(name: String, expansion: String, category: AliasCategory? = nil, isEnabled: Bool = true) {
-        let category = category ?? AliasCategory.infer(from: name, expansion: expansion)
+        let category = AliasCategory.resolved(selection: category, name: name, expansion: expansion)
         let alias = ShellAlias(
             name: name,
             expansion: expansion,

@@ -1,6 +1,39 @@
 import XCTest
 
 final class SweepTests: XCTestCase {
+    @MainActor func testExplicitGeneralCategorySurvivesSave() throws {
+        try requireFixtureConfiguration()
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10))
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
+        app.buttons["Add Alias"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        sheet.textFields["Alias Name"].click()
+        sheet.textFields["Alias Name"].typeText("sample")
+        sheet.textFields["Command or expansion"].click()
+        sheet.textFields["Command or expansion"].typeText("git status")
+        sheet.popUpButtons["Category"].click()
+        app.menuItems["General"].click()
+        sheet.buttons["Save"].click()
+        app.buttons["Save"].click()
+        let saved = NSPredicate { _, _ in
+            (try? String(contentsOf: fixture, encoding: .utf8).contains("# shellcraft-category: General")) == true
+        }
+        expectation(for: saved, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+    }
+
     private enum FixtureConfigurationError: Error { case requiresDebugConfiguration }
 
     private func requireFixtureConfiguration() throws {

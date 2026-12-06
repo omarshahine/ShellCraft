@@ -79,7 +79,7 @@ struct ShellConfigParser {
         visitedFiles: inout Set<String>
     ) {
         var index = 0
-        let functionRanges = ShellLineParser.functionRanges(in: lines)
+        let functionBoundaries = ShellLineParser.functionBoundaries(in: lines)
 
         while index < lines.count {
             let line = lines[index]
@@ -99,8 +99,15 @@ struct ShellConfigParser {
             }
 
             // Try parsing as function start
-            if let functionName = ShellLineParser.parseFunctionStart(from: line), let endIndex = functionRanges[index] {
-                let (function, endIndex) = parseFunction(
+            if let functionName = ShellLineParser.parseFunctionStart(from: line) {
+                // A known rejected block remains opaque. An unclosed block
+                // cannot safely expose any of its remainder as global config.
+                guard let endIndex = functionBoundaries.lexical[index] else { break }
+                guard functionBoundaries.validated[index] != nil else {
+                    index = endIndex + 1
+                    continue
+                }
+                let (function, _) = parseFunction(
                     name: functionName,
                     lines: lines,
                     startIndex: index,
@@ -297,7 +304,8 @@ struct ShellConfigParser {
             value: parsed.value,
             sourceFile: sourceFile,
             lineNumber: lineNumber,
-            isKeychainDerived: isKeychain
+            isKeychainDerived: isKeychain,
+            shellExpression: parsed.expression
         )
     }
 }
