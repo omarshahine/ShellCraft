@@ -10,6 +10,8 @@ struct EnvVarEditorSheet: View {
     @State private var value: String
     @State private var isKeychain: Bool
     @State private var keychainServiceName: String
+    private let originalServiceName: String?
+    private let originalLookup: String?
     @State private var validationError: String? = nil
 
     private var isEditing: Bool { variable != nil }
@@ -20,7 +22,11 @@ struct EnvVarEditorSheet: View {
         _key = State(initialValue: variable?.key ?? "")
         _value = State(initialValue: variable?.value ?? "")
         _isKeychain = State(initialValue: variable?.isKeychainDerived ?? false)
-        _keychainServiceName = State(initialValue: variable.map { "env/\($0.key)" } ?? "")
+        let lookup = variable?.isKeychainDerived == true ? variable?.value : nil
+        originalLookup = lookup
+        let service = lookup.flatMap { ShellLineParser.keychainServiceArgument(in: $0)?.name } ?? variable.map { "env/\($0.key)" }
+        originalServiceName = service
+        _keychainServiceName = State(initialValue: service ?? "")
     }
 
     var body: some View {
@@ -32,10 +38,10 @@ struct EnvVarEditorSheet: View {
                         .fontDesign(.monospaced)
                         .autocorrectionDisabled()
                         .textCase(.uppercase)
-                        .onChange(of: key) { _, newValue in
+                        .onChange(of: key) { oldValue, newValue in
                             validationError = nil
                             // Auto-generate keychain service name
-                            if keychainServiceName.isEmpty || keychainServiceName == "env/\(key)" {
+                            if variable?.isKeychainDerived != true && (keychainServiceName.isEmpty || keychainServiceName == "env/\(oldValue)") {
                                 keychainServiceName = "env/\(newValue)"
                             }
                         }
@@ -153,7 +159,7 @@ struct EnvVarEditorSheet: View {
                 validationError = "Keychain service name cannot be empty."
                 return
             }
-            let keychainValue = "$(security find-generic-password -s '\(keychainServiceName.trimmed)' -a \"$USER\" -w)"
+            let keychainValue = ShellConfigWriter.editedKeychainLookup(service: keychainServiceName, originalService: originalServiceName, originalLookup: originalLookup)
             onSave(trimmedKey, keychainValue, true)
         } else {
             onSave(trimmedKey, value, false)
@@ -166,8 +172,10 @@ struct EnvVarEditorSheet: View {
     private var previewLine: String {
         let safeKey = key.trimmed.isEmpty ? "MY_VARIABLE" : key.trimmed
         if isKeychain {
-            let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName.trimmed
-            return "export \(safeKey)=$(security find-generic-password -s '\(service)' -a \"$USER\" -w)"
+            let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName
+            let lookup = ShellConfigWriter.editedKeychainLookup(service: service, originalService: originalServiceName, originalLookup: originalLookup)
+            let expression = lookup == variable?.value ? variable?.shellExpression ?? lookup : lookup
+            return ShellConfigWriter.generateExportLine(key: safeKey, value: lookup, shellExpression: expression)
         }
         return ShellConfigWriter.generateExportLine(key: safeKey, value: value)
     }

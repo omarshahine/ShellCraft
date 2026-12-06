@@ -2,7 +2,7 @@ import SwiftUI
 
 struct AliasEditorSheet: View {
     let alias: ShellAlias?
-    let onSave: (String, String, AliasCategory, Bool) -> Void
+    let onSave: (String, String, AliasCategory?, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -14,12 +14,12 @@ struct AliasEditorSheet: View {
 
     private var isEditing: Bool { alias != nil }
 
-    init(alias: ShellAlias?, onSave: @escaping (String, String, AliasCategory, Bool) -> Void) {
+    init(alias: ShellAlias?, onSave: @escaping (String, String, AliasCategory?, Bool) -> Void) {
         self.alias = alias
         self.onSave = onSave
         _name = State(initialValue: alias?.name ?? "")
         _expansion = State(initialValue: alias?.expansion ?? "")
-        _category = State(initialValue: alias?.category)
+        _category = State(initialValue: alias?.categoryOverride)
         _isEnabled = State(initialValue: alias?.isEnabled ?? true)
     }
 
@@ -139,9 +139,7 @@ struct AliasEditorSheet: View {
 
         validationError = nil
 
-        let finalCategory = AliasCategory.resolved(selection: category, name: trimmedName, expansion: expansion.trimmed)
-
-        onSave(trimmedName, expansion.trimmed, finalCategory, isEnabled)
+        onSave(trimmedName, expansion.trimmed, category, isEnabled)
         dismiss()
     }
 

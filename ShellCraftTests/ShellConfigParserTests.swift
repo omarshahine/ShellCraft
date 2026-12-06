@@ -142,17 +142,146 @@ final class ShellConfigParserTests: XCTestCase {
     }
 
     @MainActor func testKeychainRenameExportMatchesSave() throws {
-        let url = try fixture("export FIRST=$(security find-generic-password -s 'env/FIRST' -a \"$USER\" -w)\n")
+        let expression = "$(security find-generic-password -s 'demo/service' -a 'demo-account' -w)"
+        let url = try fixture("export FIRST=\(expression)\n")
         let model = EnvVarsViewModel(files: [url.path])
         model.load()
         var variable = try XCTUnwrap(model.variables.first)
         variable.key = "SECOND"
         model.update(variable)
-        let expected = ShellConfigWriter.generateKeychainExportLine(key: "SECOND", keychainService: "env/SECOND")
+        let expected = "export SECOND=\(expression)"
         XCTAssertTrue(model.exportData().contains(expected))
         model.save()
         XCTAssertNil(model.errorMessage)
         XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(expected))
+    }
+
+    func testKeychainServiceIsEncodedAsOneShellArgument() {
+        let line = ShellConfigWriter.generateKeychainExportLine(key: "SAMPLE", keychainService: "sample's service")
+        XCTAssertTrue(line.contains("-s " + "sample's service".singleQuoted + " -a"))
+    }
+
+    @MainActor func testEditedKeychainLookupExportsExactlyWhatSaveWrites() throws {
+        let url = try fixture("export SAMPLE=$(security find-generic-password -s 'demo/old' -a 'demo-account' -w)\n")
+        let model = EnvVarsViewModel(files: [url.path])
+        model.load()
+        var variable = try XCTUnwrap(model.variables.first)
+        let edited = "$(security find-generic-password -s 'demo/new' -a 'demo-account' -w)"
+        variable.value = edited
+        model.update(variable)
+        let expected = "export SAMPLE=\(edited)"
+        XCTAssertTrue(model.exportData().contains(expected))
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(expected))
+    }
+
+    @MainActor func testFunctionDescriptionCannotOverwriteDisabledAlias() throws {
+        let disabled = "# alias preserved='echo preserved'"
+        let url = try fixture(disabled + "\nsample() { echo sample; }\n")
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var function = try XCTUnwrap(model.functions.first)
+        XCTAssertEqual(function.description, "")
+        function.description = "Updated description"
+        model.update(function)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix(disabled + "\n# Updated description\n"))
+        function = try XCTUnwrap(model.functions.first)
+        function.description = ""
+        model.update(function)
+        model.save()
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix(disabled + "\n"))
+        XCTAssertEqual(try ShellConfigParser.parseSingleFile(url.path).aliases.first?.name, "preserved")
+    }
+
+    func testArraySubscriptShiftDoesNotHideTopLevelDefinitions() throws {
+        let content = "sample() {\n  print ${items[1<<1]}\n}\nexport OUTSIDE=sample\nalias outside='echo outside'\nfollowing() { echo following; }\n"
+        let url = try fixture(content)
+        let config = try ShellConfigParser.parseSingleFile(url.path)
+        XCTAssertEqual(config.functions.map(\.name), ["sample", "following"])
+        XCTAssertEqual(config.aliases.map(\.name), ["outside"])
+        XCTAssertEqual(config.environmentVariables.map(\.key), ["OUTSIDE"])
+    }
+
+    @MainActor func testMultilineQuotedBodyRetainsLiteralIndentationOnRenameAndExport() throws {
+        let body = "  printf '%s' 'first\n  second'"
+        let block = ShellConfigWriter.generateFunctionBlock(name: "sample", body: body)
+        let url = try fixture(block)
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var function = try XCTUnwrap(model.functions.first)
+        XCTAssertEqual(function.body, body)
+        function.name = "renamed"
+        model.update(function)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.functions.first?.body, body)
+        XCTAssertTrue(model.exportData().contains(body))
+        let imported = ShellFunctionsViewModel(files: [url.path])
+        imported.applyImport(model.exportData())
+        XCTAssertEqual(imported.functions.first?.body, body)
+        let script = try fixture(model.exportData() + "\nrenamed\n")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", script.path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(data: result, encoding: .utf8), "first\n  second")
+    }
+
+    @MainActor func testUnmarkedAliasKeepsAutomaticInferenceWhenEdited() throws {
+        let url = try fixture("alias sample='echo sample'\n")
+        let model = ShellAliasesViewModel(files: [url.path])
+        model.load()
+        var alias = try XCTUnwrap(model.aliases.first)
+        XCTAssertNil(alias.categoryOverride)
+        alias.expansion = "git status"
+        model.update(alias)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.aliases.first?.categoryOverride)
+        XCTAssertEqual(model.aliases.first?.category, .git)
+        XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("shellcraft-category"))
+    }
+
+    @MainActor func testExplicitCategoryMatchingInferenceStaysExplicit() throws {
+        let url = try fixture()
+        let model = ShellAliasesViewModel(files: [url.path])
+        model.add(name: "sample", expansion: "git status", category: .git)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        var alias = try XCTUnwrap(model.aliases.first)
+        XCTAssertEqual(alias.categoryOverride, .git)
+        alias.expansion = "echo sample"
+        model.update(alias)
+        model.save()
+        XCTAssertEqual(model.aliases.first?.category, .git)
+        XCTAssertEqual(model.aliases.first?.categoryOverride, .git)
+    }
+
+    func testKeychainEditorPreservesAccountAndSafelyReplacesService() throws {
+        let original = "$(security find-generic-password -a 'demo-account' -s 'demo/old' -w)"
+        XCTAssertEqual(ShellLineParser.keychainServiceArgument(in: original)?.name, "demo/old")
+        XCTAssertEqual(ShellConfigWriter.editedKeychainLookup(service: "demo/old", originalService: "demo/old", originalLookup: original), original)
+        let edited = ShellConfigWriter.editedKeychainLookup(service: " sample's service ", originalService: "demo/old", originalLookup: original)
+        XCTAssertTrue(edited.contains("-a 'demo-account'"))
+        XCTAssertEqual(ShellLineParser.keychainServiceArgument(in: edited)?.name, " sample's service ")
+        let script = try fixture("export SAMPLE=\(edited)\n")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", "-n", script.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
     }
 
     private func fixture(_ content: String? = nil) throws -> URL {
@@ -739,7 +868,7 @@ final class ShellConfigParserTests: XCTestCase {
         let config = try ShellConfigParser.parseSingleFile(tempFile)
         XCTAssertEqual(config.functions.count, 1)
         XCTAssertEqual(config.functions[0].name, "check")
-        XCTAssertEqual(config.functions[0].body, "{\n  echo nested\n}\necho after")
+        XCTAssertEqual(config.functions[0].body, "  {\n    echo nested\n  }\n  echo after")
     }
 
     // MARK: - PATH Parsing

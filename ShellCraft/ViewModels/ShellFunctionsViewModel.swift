@@ -84,7 +84,7 @@ final class ShellFunctionsViewModel {
                             }
                         }
                         if function.description != original.description {
-                            let hasComment = start > 0 && lines[start - 1].trimmed.hasPrefix("#")
+                            let hasComment = start > 0 && ShellLineParser.isFunctionDescription(lines[start - 1])
                             if hasComment {
                                 if function.description.isEmpty { modifications.append(.deleteLine(start - 1)) }
                                 else { modifications.append(.updateLine(start - 1, "# \(function.description)")) }
@@ -237,7 +237,7 @@ final class ShellFunctionsViewModel {
                 var description = ""
                 if index > 0 {
                     let prev = lines[index - 1].trimmed
-                    if prev.hasPrefix("#") {
+                    if ShellLineParser.isFunctionDescription(prev) {
                         description = String(prev.dropFirst()).trimmed
                     }
                 }
@@ -256,7 +256,7 @@ final class ShellFunctionsViewModel {
                 }
                 index = end
 
-                let body = stripCommonIndentation(bodyLines)
+                let body = bodyLines.joined(separator: "\n")
                 results.append((name, body, description))
             }
 
@@ -264,19 +264,6 @@ final class ShellFunctionsViewModel {
         }
 
         return results
-    }
-
-    private func stripCommonIndentation(_ lines: [String]) -> String {
-        // Potential heredoc text must retain its spaces and delimiter tabs.
-        if lines.contains(where: { $0.contains("<<") }) { return lines.joined(separator: "\n") }
-        let nonEmpty = lines.filter { !$0.trimmed.isEmpty }
-        guard !nonEmpty.isEmpty else { return lines.joined(separator: "\n") }
-        let minIndent = nonEmpty.map { $0.prefix(while: { $0 == " " || $0 == "\t" }).count }.min() ?? 0
-        if minIndent == 0 { return lines.joined(separator: "\n") }
-        return lines.map { line in
-            if line.trimmed.isEmpty { return "" }
-            return String(line.dropFirst(min(minIndent, line.count)))
-        }.joined(separator: "\n")
     }
 
     // MARK: - Private

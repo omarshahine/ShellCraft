@@ -44,7 +44,7 @@ struct ShellConfigWriter {
     /// Generates an alias line: `alias name='expansion'`
     static func generateAliasLine(name: String, expansion: String, enabled: Bool = true, category: AliasCategory? = nil) -> String {
         let prefix = enabled ? "" : "# "
-        let metadata = category.flatMap { $0 == AliasCategory.infer(from: name, expansion: expansion) ? nil : " # shellcraft-category: \($0.rawValue)" } ?? ""
+        let metadata = category.map { " # shellcraft-category: \($0.rawValue)" } ?? ""
         // Use single quotes unless the expansion contains single quotes
         if expansion.contains("'") {
             return "\(prefix)alias \(name)=\"\(expansion)\"\(metadata)"
@@ -74,7 +74,23 @@ struct ShellConfigWriter {
 
     /// Generates a keychain-derived export line
     static func generateKeychainExportLine(key: String, keychainService: String) -> String {
-        "export \(key)=$(security find-generic-password -s '\(keychainService)' -a \"$USER\" -w)"
+        "export \(key)=\(generateKeychainLookup(service: keychainService))"
+    }
+
+    static func generateKeychainLookup(service: String) -> String {
+        "$(security find-generic-password -s \(service.singleQuoted) -a \"$USER\" -w)"
+    }
+
+    static func editedKeychainLookup(service: String, originalService: String?, originalLookup: String?) -> String {
+        if let originalLookup {
+            if service == originalService { return originalLookup }
+            if let argument = ShellLineParser.keychainServiceArgument(in: originalLookup) {
+                var edited = originalLookup
+                edited.replaceSubrange(argument.range, with: service.singleQuoted)
+                return edited
+            }
+        }
+        return generateKeychainLookup(service: service)
     }
 
     /// Generates a PATH export line from ordered entries.
@@ -112,7 +128,7 @@ struct ShellConfigWriter {
             name: alias.name,
             expansion: alias.expansion,
             enabled: alias.isEnabled,
-            category: alias.category
+            category: alias.categoryOverride
         )
     }
 

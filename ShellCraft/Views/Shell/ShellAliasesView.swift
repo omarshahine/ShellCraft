@@ -48,7 +48,7 @@ struct ShellAliasesView: View {
                 var existing = alias
                 existing.name = name
                 existing.expansion = expansion
-                existing.category = category
+                existing.categoryOverride = category
                 existing.isEnabled = isEnabled
                 viewModel.update(existing)
                 appState.markUnsaved(.aliases)

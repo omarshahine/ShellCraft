@@ -87,7 +87,7 @@ final class ShellAliasesViewModel {
                             name: alias.name,
                             expansion: alias.expansion,
                             enabled: alias.isEnabled,
-                            category: alias.category
+                            category: alias.categoryOverride
                         )
                         modifications.append(.updateLine(lineIndex, newLine))
                     }
@@ -111,7 +111,7 @@ final class ShellAliasesViewModel {
                         name: newAlias.name,
                         expansion: newAlias.expansion,
                         enabled: newAlias.isEnabled,
-                        category: newAlias.category
+                        category: newAlias.categoryOverride
                     )
                     modifications.append(.appendLine(line))
                 }
@@ -130,7 +130,6 @@ final class ShellAliasesViewModel {
     // MARK: - CRUD
 
     func add(name: String, expansion: String, category: AliasCategory? = nil, isEnabled: Bool = true) {
-        let category = AliasCategory.resolved(selection: category, name: name, expansion: expansion)
         let alias = ShellAlias(
             name: name,
             expansion: expansion,
@@ -177,7 +176,7 @@ final class ShellAliasesViewModel {
                 name: alias.name,
                 expansion: alias.expansion,
                 enabled: alias.isEnabled,
-                category: alias.category
+                category: alias.categoryOverride
             ) + "\n"
         }
         return output
@@ -193,7 +192,7 @@ final class ShellAliasesViewModel {
         for line in lines {
             guard let parsed = ShellLineParser.parseAlias(from: line) else { continue }
             if let existing = aliases.first(where: { $0.name == parsed.name }) {
-                if existing.expansion != parsed.expansion || existing.isEnabled != parsed.enabled || existing.category != (parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)) {
+                if existing.expansion != parsed.expansion || existing.isEnabled != parsed.enabled || existing.categoryOverride != parsed.category {
                     updatedItems.append(parsed.name)
                 } else {
                     unchanged += 1
@@ -220,12 +219,12 @@ final class ShellAliasesViewModel {
 
         for line in lines {
             guard let parsed = ShellLineParser.parseAlias(from: line) else { continue }
-            let category = parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
+            let category = parsed.category
 
             if let index = aliases.firstIndex(where: { $0.name == parsed.name }) {
                 aliases[index].expansion = parsed.expansion
                 aliases[index].isEnabled = parsed.enabled
-                aliases[index].category = category
+                aliases[index].categoryOverride = category
             } else {
                 let alias = ShellAlias(
                     name: parsed.name,

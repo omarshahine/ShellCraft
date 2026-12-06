@@ -1,6 +1,43 @@
 import XCTest
 
 final class SweepTests: XCTestCase {
+    @MainActor func testUnmarkedAliasReopensAsAutomatic() throws {
+        try requireFixtureConfiguration()
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        try "alias sample='echo sample'\n".write(to: fixture, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10))
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
+        let alias = app.staticTexts["sample"]
+        alias.click()
+        alias.rightClick()
+        app.menuItems["Edit Alias"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        XCTAssertEqual(sheet.popUpButtons["Category"].value as? String, "Automatic")
+        let expansion = sheet.textFields["Command or expansion"]
+        expansion.click()
+        expansion.typeKey("a", modifierFlags: .command)
+        expansion.typeText("git status")
+        sheet.buttons["Save"].click()
+        app.buttons["Save"].click()
+        let saved = NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: fixture, encoding: .utf8) else { return false }
+            return text.contains("git status") && !text.contains("shellcraft-category")
+        }
+        expectation(for: saved, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+    }
+
     @MainActor func testExplicitGeneralCategorySurvivesSave() throws {
         try requireFixtureConfiguration()
         continueAfterFailure = false

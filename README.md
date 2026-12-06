@@ -107,8 +107,9 @@ See [AGENTS.md](AGENTS.md) for detailed architecture docs, conventions, and cont
 
 ## Key Design Decisions
 
-Alias categories are inferred unless a saved override differs from that inference.
-Overrides use an inline shell comment such as `# shellcraft-category: Network`.
+Aliases without category metadata use automatic inference. Explicit selections,
+including ones matching the current inference, use an inline shell comment
+such as `# shellcraft-category: Network`.
 The comment travels with exports and imports, preserving the selected category
 without changing the alias command the shell runs.
 The editor offers Automatic separately from General, so an explicit General
@@ -117,6 +118,9 @@ selection remains General even when the command would infer another category.
 Existing environment assignments retain their shell quoting until their values
 are edited. Key-only edits and import/export preserve the original expression;
 new editor values use quoted assignments to retain whitespace and substitutions.
+Keychain lookup expressions retain the selected service and account when a
+variable is renamed. Service edits encode the name as one shell argument and
+use the same lookup for Save and Export.
 
 **Why not just edit the files directly?** You can, and ShellCraft will pick up external changes. But a GUI makes it easier to discover what's configured, avoid syntax errors, and manage things like SSH keys and Keychain secrets that are awkward from the terminal.
 

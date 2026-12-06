@@ -77,12 +77,7 @@ final class EnvVarsViewModel {
                     if let original = savedSnapshot.first(where: { $0.id == variable.id }) {
                         guard variable != original else { continue }
                         let lineIndex = original.lineNumber - 1
-                        let newLine: String
-                        if variable.isKeychainDerived && variable.key != original.key {
-                            newLine = ShellConfigWriter.generateKeychainExportLine(key: variable.key, keychainService: "env/\(variable.key)")
-                        } else {
-                            newLine = ShellConfigWriter.generateExportLine(key: variable.key, value: variable.value, shellExpression: variable.shellExpression)
-                        }
+                        let newLine = serializedLine(for: variable)
                         modifications.append(.updateLine(lineIndex, newLine))
                     }
                 }
@@ -99,21 +94,7 @@ final class EnvVarsViewModel {
                 // Append new variables
                 let newVars = fileVars.filter { !savedIDs.contains($0.id) }
                 for newVar in newVars {
-                    if newVar.isKeychainDerived && newVar.shellExpression == nil {
-                        let serviceName = "env/\(newVar.key)"
-                        let line = ShellConfigWriter.generateKeychainExportLine(
-                            key: newVar.key,
-                            keychainService: serviceName
-                        )
-                        modifications.append(.appendLine(line))
-                    } else {
-                        let line = ShellConfigWriter.generateExportLine(
-                            key: newVar.key,
-                            value: newVar.value,
-                            shellExpression: newVar.shellExpression
-                        )
-                        modifications.append(.appendLine(line))
-                    }
+                    modifications.append(.appendLine(serializedLine(for: newVar)))
                 }
 
                 guard !modifications.isEmpty else { continue }
@@ -166,19 +147,7 @@ final class EnvVarsViewModel {
     func exportData() -> String {
         var output = ImportExportService.shellHeader(section: "Environment Variables")
         for variable in variables where variable.key != "PATH" {
-            let renamedKeychain = savedSnapshot.contains { $0.id == variable.id && $0.key != variable.key }
-            if variable.isKeychainDerived && (variable.shellExpression == nil || renamedKeychain) {
-                output += ShellConfigWriter.generateKeychainExportLine(
-                    key: variable.key,
-                    keychainService: "env/\(variable.key)"
-                ) + "\n"
-            } else {
-                output += ShellConfigWriter.generateExportLine(
-                    key: variable.key,
-                    value: variable.value,
-                    shellExpression: variable.shellExpression
-                ) + "\n"
-            }
+            output += serializedLine(for: variable) + "\n"
         }
         return output
     }
@@ -245,6 +214,11 @@ final class EnvVarsViewModel {
     }
 
     // MARK: - Private
+
+    private func serializedLine(for variable: EnvironmentVariable) -> String {
+        let expression = variable.shellExpression ?? (variable.isKeychainDerived ? variable.value : nil)
+        return ShellConfigWriter.generateExportLine(key: variable.key, value: variable.value, shellExpression: expression)
+    }
 
     private func markDirty() {
         hasUnsavedChanges = true

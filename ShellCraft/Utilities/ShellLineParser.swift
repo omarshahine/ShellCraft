@@ -36,6 +36,53 @@ struct ShellLineParser {
         line.trimmed.hasPrefix("#")
     }
 
+    static func isFunctionDescription(_ line: String) -> Bool {
+        line.trimmed.hasPrefix("#") && parseAlias(from: line) == nil
+    }
+
+    /// Locate a lookup's service word without executing or expanding it.
+    static func keychainServiceArgument(in expression: String) -> (name: String, range: Range<String.Index>)? {
+        guard expression.hasPrefix("$("), expression.hasSuffix(")") else { return nil }
+        let limit = expression.index(before: expression.endIndex)
+        var cursor = expression.index(expression.startIndex, offsetBy: 2)
+        var words: [(String, Range<String.Index>)] = []
+        while cursor < limit {
+            while cursor < limit && expression[cursor].isWhitespace { cursor = expression.index(after: cursor) }
+            guard cursor < limit else { break }
+            let start = cursor
+            var value = ""
+            var quote: Character?
+            var escaped = false
+            while cursor < limit {
+                let character = expression[cursor]
+                if escaped {
+                    if quote == "\"" && !"$`\"\\\n".contains(character) { value.append("\\") }
+                    value.append(character)
+                    escaped = false
+                } else if character == "\\" && quote != "'" { escaped = true }
+                else if let current = quote {
+                    if character == current { quote = nil } else { value.append(character) }
+                } else if character == "'" || character == "\"" { quote = character }
+                else if character.isWhitespace { break }
+                else { value.append(character) }
+                cursor = expression.index(after: cursor)
+            }
+            guard quote == nil && !escaped else { return nil }
+            words.append((value, start..<cursor))
+        }
+        guard words.count >= 2, words[0].0 == "security", words[1].0 == "find-generic-password" else { return nil }
+        var index = 2
+        while index + 1 < words.count {
+            if words[index].0 == "-s" {
+                let service = words[index + 1]
+                guard !service.0.contains("$(") else { return nil }
+                return (service.0, service.1)
+            }
+            index += words[index].0 == "-a" ? 2 : 1
+        }
+        return nil
+    }
+
     /// Checks if a line is blank
     static func isBlank(_ line: String) -> Bool {
         line.trimmed.isEmpty
@@ -212,6 +259,7 @@ struct ShellLineParser {
         var heredocs: [(String, Bool)] = []
         var arithmeticDepth = 0
         var arithmeticBracketDepth = 0
+        var parameterDepth = 0
         for lineIndex in start..<lines.count {
             let line = lines[lineIndex]
             if let (delimiter, stripTabs) = heredocs.first {
@@ -238,7 +286,7 @@ struct ShellLineParser {
                     if char == "[" { arithmeticBracketDepth += 1 }
                     if char == "]" { arithmeticBracketDepth -= 1 }
                 }
-                else if char == "[" && index > 0 && chars[index - 1] == "$" { arithmeticBracketDepth = 1 }
+                else if char == "[" && (parameterDepth > 0 || (index > 0 && chars[index - 1] == "$")) { arithmeticBracketDepth = 1 }
                 else if arithmeticDepth > 0 {
                     if char == "(" { arithmeticDepth += 1 }
                     if char == ")" { arithmeticDepth -= 1 }
@@ -271,8 +319,12 @@ struct ShellLineParser {
                     if !delimiter.isEmpty { heredocs.append((delimiter, stripTabs)) }
                     continue
                 }
-                else if char == "{" { depth += 1 }
+                else if char == "{" {
+                    depth += 1
+                    if dollarPrefix || parameterDepth > 0 { parameterDepth += 1 }
+                }
                 else if char == "}" {
+                    if parameterDepth > 0 { parameterDepth -= 1 }
                     depth -= 1
                     if depth == 0 { return lineIndex }
                 }

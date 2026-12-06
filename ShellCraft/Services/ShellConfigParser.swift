@@ -164,7 +164,7 @@ struct ShellConfigParser {
 
     private static func parseAliasLine(_ line: String, sourceFile: String, lineNumber: Int) -> ShellAlias? {
         guard let parsed = ShellLineParser.parseAlias(from: line) else { return nil }
-        let category = parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
+        let category = parsed.category
         return ShellAlias(
             name: parsed.name,
             expansion: parsed.expansion,
@@ -195,7 +195,7 @@ struct ShellConfigParser {
         }
 
         // Strip common leading whitespace from body
-        let body = stripCommonIndentation(bodyLines)
+        let body = bodyLines.joined(separator: "\n")
         let lineRange = (startIndex + 1)...(endIndex + 1) // 1-based
 
         return (ShellFunction(
@@ -211,29 +211,10 @@ struct ShellConfigParser {
     private static func extractDescription(from lines: [String], before index: Int) -> String {
         guard index > 0 else { return "" }
         let previousLine = lines[index - 1].trimmed
-        if previousLine.hasPrefix("#") {
+        if ShellLineParser.isFunctionDescription(previousLine) {
             return String(previousLine.dropFirst()).trimmed
         }
         return ""
-    }
-
-    /// Strips the common leading whitespace from a set of lines
-    private static func stripCommonIndentation(_ lines: [String]) -> String {
-        // Potential heredoc text must retain its spaces and delimiter tabs.
-        if lines.contains(where: { $0.contains("<<") }) { return lines.joined(separator: "\n") }
-        let nonEmptyLines = lines.filter { !$0.trimmed.isEmpty }
-        guard !nonEmptyLines.isEmpty else { return lines.joined(separator: "\n") }
-
-        let minIndent = nonEmptyLines.map { line -> Int in
-            line.prefix(while: { $0 == " " || $0 == "\t" }).count
-        }.min() ?? 0
-
-        if minIndent == 0 { return lines.joined(separator: "\n") }
-
-        return lines.map { line in
-            if line.trimmed.isEmpty { return "" }
-            return String(line.dropFirst(min(minIndent, line.count)))
-        }.joined(separator: "\n")
     }
 
     // MARK: - PATH Parsing
