@@ -103,12 +103,13 @@ struct ShellConfigParser {
                 // A known rejected block remains opaque. An unclosed block
                 // cannot safely expose any of its remainder as global config.
                 guard let endIndex = functionBoundaries.lexical[index] else { break }
-                guard functionBoundaries.validated[index] != nil else {
+                guard functionBoundaries.validated[index] != nil, let body = functionBoundaries.bodies[index] else {
                     index = endIndex + 1
                     continue
                 }
                 let (function, _) = parseFunction(
                     name: functionName,
+                    body: body,
                     lines: lines,
                     startIndex: index,
                     endIndex: endIndex,
@@ -179,23 +180,12 @@ struct ShellConfigParser {
 
     private static func parseFunction(
         name: String,
+        body: String,
         lines: [String],
         startIndex: Int,
         endIndex: Int,
         sourceFile: String
     ) -> (ShellFunction, endIndex: Int) {
-        var bodyLines: [String] = []
-        if endIndex == startIndex {
-            let line = lines[startIndex]
-            if let open = line.firstIndex(of: "{"), let close = line.lastIndex(of: "}") {
-                bodyLines = [String(line[line.index(after: open)..<close]).trimmed]
-            }
-        } else {
-            bodyLines = Array(lines[(startIndex + 1)..<endIndex])
-        }
-
-        // Strip common leading whitespace from body
-        let body = bodyLines.joined(separator: "\n")
         let lineRange = (startIndex + 1)...(endIndex + 1) // 1-based
 
         return (ShellFunction(

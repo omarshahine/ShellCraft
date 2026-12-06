@@ -1,6 +1,13 @@
 import Foundation
 
 struct ShellConfigWriter {
+    enum KeychainEditError: LocalizedError {
+        case unrecognizedLookup
+
+        var errorDescription: String? {
+            "This lookup's service cannot be safely edited. Its existing account and arguments have been preserved."
+        }
+    }
 
     // MARK: - Modification Types
 
@@ -81,7 +88,7 @@ struct ShellConfigWriter {
         "$(security find-generic-password -s \(service.singleQuoted) -a \"$USER\" -w)"
     }
 
-    static func editedKeychainLookup(service: String, originalService: String?, originalLookup: String?) -> String {
+    static func editedKeychainLookup(service: String, originalService: String?, originalLookup: String?) throws -> String {
         if let originalLookup {
             if service == originalService { return originalLookup }
             if let argument = ShellLineParser.keychainServiceArgument(in: originalLookup) {
@@ -89,6 +96,7 @@ struct ShellConfigWriter {
                 edited.replaceSubrange(argument.range, with: service.singleQuoted)
                 return edited
             }
+            throw KeychainEditError.unrecognizedLookup
         }
         return generateKeychainLookup(service: service)
     }

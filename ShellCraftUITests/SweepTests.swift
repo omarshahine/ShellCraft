@@ -1,6 +1,75 @@
 import XCTest
 
 final class SweepTests: XCTestCase {
+    @MainActor func testEnvironmentPreviewRetainsLiteralExpression() throws {
+        try requireFixtureConfiguration()
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        try "export SAMPLE='$HOME'\n".write(to: fixture, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10))
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
+        app.staticTexts["Environment"].click()
+        let row = app.staticTexts["SAMPLE"]
+        row.click()
+        row.rightClick()
+        app.menuItems["Edit Variable"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        let key = sheet.textFields["VARIABLE_NAME"]
+        key.click()
+        key.typeKey("a", modifierFlags: .command)
+        key.typeText("RENAMED")
+        XCTAssertTrue(sheet.staticTexts["export RENAMED='$HOME'"].waitForExistence(timeout: 3))
+        let value = sheet.textFields["Value"]
+        value.click()
+        value.typeKey("a", modifierFlags: .command)
+        value.typeText("prefix $HOME")
+        XCTAssertTrue(sheet.staticTexts["export RENAMED=\"prefix $HOME\""].waitForExistence(timeout: 3))
+    }
+
+    @MainActor func testUnsafeKeychainServiceEditKeepsEditorOpen() throws {
+        try requireFixtureConfiguration()
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        let original = "export SAMPLE=$(security find-generic-password -a 'demo-account' -w)\n"
+        try original.write(to: fixture, atomically: true, encoding: .utf8)
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10))
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
+        app.staticTexts["Environment"].click()
+        let row = app.staticTexts["SAMPLE"]
+        row.click()
+        row.rightClick()
+        app.menuItems["Edit Variable"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        let service = sheet.textFields["env/MY_SECRET"]
+        service.click()
+        service.typeKey("a", modifierFlags: .command)
+        service.typeText("demo/new")
+        sheet.buttons["Save"].click()
+        XCTAssertTrue(sheet.exists)
+        XCTAssertTrue(sheet.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "cannot be safely edited")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(try String(contentsOf: fixture, encoding: .utf8), original)
+    }
+
     @MainActor func testUnmarkedAliasReopensAsAutomatic() throws {
         try requireFixtureConfiguration()
         continueAfterFailure = false

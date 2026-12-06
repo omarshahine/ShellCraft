@@ -163,7 +163,8 @@ final class EnvVarsViewModel {
                   parsed.key != "PATH" else { continue }
 
             if let existing = variables.first(where: { $0.key == parsed.key }) {
-                if existing.value != parsed.value || existing.shellExpression != parsed.expression {
+                let imported = EnvironmentVariable(key: parsed.key, value: parsed.value, isKeychainDerived: ShellLineParser.isKeychainDerived(parsed.value), shellExpression: parsed.expression)
+                if existing.serializedLine != imported.serializedLine {
                     updatedItems.append(parsed.key)
                 } else {
                     unchanged += 1
@@ -216,8 +217,7 @@ final class EnvVarsViewModel {
     // MARK: - Private
 
     private func serializedLine(for variable: EnvironmentVariable) -> String {
-        let expression = variable.shellExpression ?? (variable.isKeychainDerived ? variable.value : nil)
-        return ShellConfigWriter.generateExportLine(key: variable.key, value: variable.value, shellExpression: expression)
+        variable.serializedLine
     }
 
     private func markDirty() {

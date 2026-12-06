@@ -15,6 +15,19 @@ struct EnvironmentVariable: Identifiable, Hashable {
     var lineNumber: Int
     var isKeychainDerived: Bool
 
+    var serializedLine: String {
+        let expression = shellExpression ?? (isKeychainDerived ? value : nil)
+        return ShellConfigWriter.generateExportLine(key: key, value: value, shellExpression: expression)
+    }
+
+    func updating(key: String, value: String, isKeychainDerived: Bool) -> EnvironmentVariable {
+        var draft = self
+        draft.key = key
+        draft.value = value
+        draft.isKeychainDerived = isKeychainDerived
+        return draft
+    }
+
     init(
         id: UUID = UUID(),
         key: String,

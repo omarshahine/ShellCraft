@@ -227,6 +227,13 @@ struct ShellLineParser {
     struct FunctionBoundaries {
         var lexical: [Int: Int]
         var validated: [Int: Int]
+        var bodies: [Int: String]
+    }
+
+    private struct ParameterContext {
+        var acceptsSubscript: Bool
+        var hasName = false
+        var flagsDepth = 0
     }
 
     static func functionBoundaries(
@@ -234,23 +241,41 @@ struct ShellLineParser {
         validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
     ) -> FunctionBoundaries {
         var candidates: [Int: Int] = [:]
+        var bodies: [Int: String] = [:]
         var index = 0
         while index < lines.count {
             guard parseFunctionStart(from: lines[index]) != nil else { index += 1; continue }
             guard let end = lexicalFunctionEnd(in: lines, startingAt: index) else { break }
-            candidates[index] = end
-            index = end + 1
+            candidates[index] = end.line
+            bodies[index] = functionBody(in: lines, startingAt: index, endingAt: end)
+            index = end.line + 1
         }
-        guard !candidates.isEmpty else { return FunctionBoundaries(lexical: [:], validated: [:]) }
+        guard !candidates.isEmpty else { return FunctionBoundaries(lexical: [:], validated: [:], bodies: [:]) }
         var content: [Int: String] = [:]
         for (start, end) in candidates { content[start] = lines[start...end].joined(separator: "\n") + "\n" }
         let valid = validate(content)
-        return FunctionBoundaries(lexical: candidates, validated: candidates.filter { valid.contains($0.key) })
+        return FunctionBoundaries(lexical: candidates, validated: candidates.filter { valid.contains($0.key) }, bodies: bodies)
+    }
+
+    /// Keep code on delimiter lines as well as every interior source line.
+    /// Omit only whitespace-only padding on the delimiter lines themselves.
+    private static func functionBody(in lines: [String], startingAt start: Int, endingAt end: (line: Int, column: Int)) -> String {
+        guard let open = lines[start].firstIndex(of: "{") else { return "" }
+        let bodyStart = lines[start].index(after: open)
+        let bodyEnd = lines[end.line].index(lines[end.line].startIndex, offsetBy: end.column)
+        if start == end.line { return String(lines[start][bodyStart..<bodyEnd]) }
+        let first = String(lines[start][bodyStart...])
+        let last = String(lines[end.line][..<bodyEnd])
+        var body: [String] = []
+        if !first.trimmed.isEmpty { body.append(first) }
+        body.append(contentsOf: lines[(start + 1)..<end.line])
+        if !last.trimmed.isEmpty { body.append(last) }
+        return body.joined(separator: "\n")
     }
 
     /// Quoting, escapes, comments, parameter braces and heredocs participate in
     /// locating a candidate; the shell still confirms its syntax before editing.
-    private static func lexicalFunctionEnd(in lines: [String], startingAt start: Int) -> Int? {
+    private static func lexicalFunctionEnd(in lines: [String], startingAt start: Int) -> (line: Int, column: Int)? {
         var depth = 0
         var quote: Character?
         var escaped = false
@@ -259,7 +284,7 @@ struct ShellLineParser {
         var heredocs: [(String, Bool)] = []
         var arithmeticDepth = 0
         var arithmeticBracketDepth = 0
-        var parameterDepth = 0
+        var parameters: [ParameterContext] = []
         for lineIndex in start..<lines.count {
             let line = lines[lineIndex]
             if let (delimiter, stripTabs) = heredocs.first {
@@ -286,7 +311,7 @@ struct ShellLineParser {
                     if char == "[" { arithmeticBracketDepth += 1 }
                     if char == "]" { arithmeticBracketDepth -= 1 }
                 }
-                else if char == "[" && (parameterDepth > 0 || (index > 0 && chars[index - 1] == "$")) { arithmeticBracketDepth = 1 }
+                else if char == "[" && ((parameters.last.map { $0.acceptsSubscript && $0.hasName && $0.flagsDepth == 0 } ?? false) || (index > 0 && chars[index - 1] == "$")) { arithmeticBracketDepth = 1 }
                 else if arithmeticDepth > 0 {
                     if char == "(" { arithmeticDepth += 1 }
                     if char == ")" { arithmeticDepth -= 1 }
@@ -321,12 +346,32 @@ struct ShellLineParser {
                 }
                 else if char == "{" {
                     depth += 1
-                    if dollarPrefix || parameterDepth > 0 { parameterDepth += 1 }
+                    if dollarPrefix || !parameters.isEmpty { parameters.append(ParameterContext(acceptsSubscript: dollarPrefix)) }
                 }
                 else if char == "}" {
-                    if parameterDepth > 0 { parameterDepth -= 1 }
+                    if !parameters.isEmpty {
+                        parameters.removeLast()
+                        if !parameters.isEmpty && parameters[parameters.count - 1].acceptsSubscript {
+                            parameters[parameters.count - 1].hasName = true
+                        }
+                    }
                     depth -= 1
-                    if depth == 0 { return lineIndex }
+                    if depth == 0 { return (lineIndex, index) }
+                }
+                if quote == nil && arithmeticBracketDepth == 0 && !parameters.isEmpty {
+                    let context = parameters.count - 1
+                    if parameters[context].acceptsSubscript {
+                        if parameters[context].flagsDepth > 0 {
+                            if char == "(" { parameters[context].flagsDepth += 1 }
+                            if char == ")" { parameters[context].flagsDepth -= 1 }
+                        } else if char == "(" && !parameters[context].hasName {
+                            parameters[context].flagsDepth = 1
+                        } else if ":-+?/%".contains(char) || (char == "=" && parameters[context].hasName) {
+                            parameters[context].acceptsSubscript = false
+                        } else if isVariableCharacter(char) || "@*".contains(char) {
+                            parameters[context].hasName = true
+                        }
+                    }
                 }
                 wordStart = char.isWhitespace || ";&|()".contains(char)
                 dollarPrefix = unescapedDollar

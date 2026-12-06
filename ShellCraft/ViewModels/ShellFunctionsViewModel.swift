@@ -225,7 +225,7 @@ final class ShellFunctionsViewModel {
     /// Parses function blocks from imported content.
     private func parseFunctionsFromContent(_ content: String) -> [(name: String, body: String, description: String)] {
         let lines = content.components(separatedBy: "\n")
-        let ranges = ShellLineParser.functionRanges(in: lines)
+        let boundaries = ShellLineParser.functionBoundaries(in: lines)
         var results: [(String, String, String)] = []
         var index = 0
 
@@ -242,21 +242,11 @@ final class ShellFunctionsViewModel {
                     }
                 }
 
-                guard let end = ranges[index] else {
+                guard let end = boundaries.validated[index], let body = boundaries.bodies[index] else {
                     errorMessage = "Import contains an incomplete or invalid function block."
                     return []
                 }
-                var bodyLines: [String] = []
-                if end == index {
-                    if let open = line.firstIndex(of: "{"), let close = line.lastIndex(of: "}") {
-                        bodyLines = [String(line[line.index(after: open)..<close]).trimmed]
-                    }
-                } else {
-                    bodyLines = Array(lines[(index + 1)..<end])
-                }
                 index = end
-
-                let body = bodyLines.joined(separator: "\n")
                 results.append((name, body, description))
             }
 

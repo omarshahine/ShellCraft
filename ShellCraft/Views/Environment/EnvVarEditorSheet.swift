@@ -73,6 +73,7 @@ struct EnvVarEditorSheet: View {
                             .textFieldStyle(.roundedBorder)
                             .fontDesign(.monospaced)
                             .autocorrectionDisabled()
+                            .onChange(of: keychainServiceName) { validationError = nil }
                     } header: {
                         Text("Keychain Service Name")
                     } footer: {
@@ -159,8 +160,13 @@ struct EnvVarEditorSheet: View {
                 validationError = "Keychain service name cannot be empty."
                 return
             }
-            let keychainValue = ShellConfigWriter.editedKeychainLookup(service: keychainServiceName, originalService: originalServiceName, originalLookup: originalLookup)
-            onSave(trimmedKey, keychainValue, true)
+            do {
+                let keychainValue = try ShellConfigWriter.editedKeychainLookup(service: keychainServiceName, originalService: originalServiceName, originalLookup: originalLookup)
+                onSave(trimmedKey, keychainValue, true)
+            } catch {
+                validationError = error.localizedDescription
+                return
+            }
         } else {
             onSave(trimmedKey, value, false)
         }
@@ -171,12 +177,16 @@ struct EnvVarEditorSheet: View {
 
     private var previewLine: String {
         let safeKey = key.trimmed.isEmpty ? "MY_VARIABLE" : key.trimmed
-        if isKeychain {
-            let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName
-            let lookup = ShellConfigWriter.editedKeychainLookup(service: service, originalService: originalServiceName, originalLookup: originalLookup)
-            let expression = lookup == variable?.value ? variable?.shellExpression ?? lookup : lookup
-            return ShellConfigWriter.generateExportLine(key: safeKey, value: lookup, shellExpression: expression)
+        do {
+            let editedValue: String
+            if isKeychain {
+                let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName
+                editedValue = try ShellConfigWriter.editedKeychainLookup(service: service, originalService: originalServiceName, originalLookup: originalLookup)
+            } else { editedValue = value }
+            let original = variable ?? EnvironmentVariable(key: safeKey, value: editedValue, isKeychainDerived: isKeychain)
+            return original.updating(key: safeKey, value: editedValue, isKeychainDerived: isKeychain).serializedLine
+        } catch {
+            return error.localizedDescription
         }
-        return ShellConfigWriter.generateExportLine(key: safeKey, value: value)
     }
 }

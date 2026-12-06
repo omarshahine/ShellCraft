@@ -24,6 +24,83 @@ private actor SweepSearchFixture {
 
 final class ShellConfigParserTests: XCTestCase {
 
+    @MainActor func testFunctionDelimiterLineCommandsSurviveRenameExportAndImport() throws {
+        let content = "sample() { printf '%s' first;\n  printf '%s' second; } # ignored }\n"
+        let expectedBody = " printf '%s' first;\n  printf '%s' second; "
+        let url = try fixture(content)
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var function = try XCTUnwrap(model.functions.first)
+        XCTAssertEqual(function.body, expectedBody)
+        function.name = "renamed"
+        model.update(function)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.functions.first?.body, expectedBody)
+        let exported = model.exportData()
+        let imported = ShellFunctionsViewModel(files: [url.path])
+        imported.applyImport(exported)
+        XCTAssertEqual(imported.functions.first?.body, expectedBody)
+        let script = try fixture(exported + "\nrenamed\n")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-f", script.path]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(String(data: data, encoding: .utf8), "firstsecond")
+    }
+
+    func testLiteralBracketParameterDefaultDoesNotHideFollowingDefinitions() throws {
+        let url = try fixture("sample() {\n  print -r -- ${missing:-[}\n}\nexport OUTSIDE=sample\nalias outside='echo outside'\nfollowing() { echo following; }\n")
+        let config = try ShellConfigParser.parseSingleFile(url.path)
+        XCTAssertEqual(config.functions.map(\.name), ["sample", "following"])
+        XCTAssertEqual(config.aliases.map(\.name), ["outside"])
+        XCTAssertEqual(config.environmentVariables.map(\.key), ["OUTSIDE"])
+    }
+
+    @MainActor func testImportPreviewUsesEffectiveUnsavedAssignments() throws {
+        let url = try fixture()
+        let model = EnvVarsViewModel(files: [url.path])
+        model.add(key: "SAMPLE", value: "value")
+        XCTAssertEqual(model.previewImport(model.exportData()).unchangedCount, 1)
+        XCTAssertTrue(model.previewImport(model.exportData()).updatedItems.isEmpty)
+        var variable = try XCTUnwrap(model.variables.first)
+        variable.value = "edited"
+        model.update(variable)
+        XCTAssertEqual(model.previewImport(model.exportData()).unchangedCount, 1)
+        model.applyImport("export SAMPLE='$HOME'")
+        XCTAssertEqual(model.previewImport("export SAMPLE=\"$HOME\"").updatedItems, ["SAMPLE"])
+    }
+
+    func testKeychainServiceEditDeclinesUnparsedLookupWithoutReplacingAccount() throws {
+        let original = "$(security find-generic-password -a 'demo-account' -w)"
+        XCTAssertThrowsError(try ShellConfigWriter.editedKeychainLookup(service: "demo/new", originalService: "demo/old", originalLookup: original))
+        XCTAssertEqual(try ShellConfigWriter.editedKeychainLookup(service: "demo/old", originalService: "demo/old", originalLookup: original), original)
+    }
+
+    @MainActor func testEnvironmentEditorDraftPreviewMatchesRetainedAndEditedSave() throws {
+        let url = try fixture("export SAMPLE='$HOME'\n")
+        let model = EnvVarsViewModel(files: [url.path])
+        model.load()
+        let original = try XCTUnwrap(model.variables.first)
+        var draft = original.updating(key: "RENAMED", value: original.value, isKeychainDerived: false)
+        XCTAssertEqual(draft.serializedLine, "export RENAMED='$HOME'")
+        model.update(draft)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(draft.serializedLine))
+        draft = try XCTUnwrap(model.variables.first).updating(key: "RENAMED", value: "prefix $HOME", isKeychainDerived: false)
+        XCTAssertEqual(draft.serializedLine, "export RENAMED=\"prefix $HOME\"")
+        model.update(draft)
+        model.save()
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains(draft.serializedLine))
+    }
+
     @MainActor func testEnvironmentEditsPreserveExistingShellExpressions() throws {
         let original = "export CACHE=~/cache/$(printf host)\nexport OTHER='old'\n"
         let url = try fixture(original)
@@ -197,12 +274,14 @@ final class ShellConfigParserTests: XCTestCase {
     }
 
     func testArraySubscriptShiftDoesNotHideTopLevelDefinitions() throws {
-        let content = "sample() {\n  print ${items[1<<1]}\n}\nexport OUTSIDE=sample\nalias outside='echo outside'\nfollowing() { echo following; }\n"
-        let url = try fixture(content)
-        let config = try ShellConfigParser.parseSingleFile(url.path)
-        XCTAssertEqual(config.functions.map(\.name), ["sample", "following"])
-        XCTAssertEqual(config.aliases.map(\.name), ["outside"])
-        XCTAssertEqual(config.environmentVariables.map(\.key), ["OUTSIDE"])
+        for expression in ["${items[1<<1]}", "${=items[1<<1]}", "${(s.:.)items[1<<1]}"] {
+            let content = "sample() {\n  print \(expression)\n}\nexport OUTSIDE=sample\nalias outside='echo outside'\nfollowing() { echo following; }\n"
+            let url = try fixture(content)
+            let config = try ShellConfigParser.parseSingleFile(url.path)
+            XCTAssertEqual(config.functions.map(\.name), ["sample", "following"], expression)
+            XCTAssertEqual(config.aliases.map(\.name), ["outside"], expression)
+            XCTAssertEqual(config.environmentVariables.map(\.key), ["OUTSIDE"], expression)
+        }
     }
 
     @MainActor func testMultilineQuotedBodyRetainsLiteralIndentationOnRenameAndExport() throws {
@@ -269,8 +348,8 @@ final class ShellConfigParserTests: XCTestCase {
     func testKeychainEditorPreservesAccountAndSafelyReplacesService() throws {
         let original = "$(security find-generic-password -a 'demo-account' -s 'demo/old' -w)"
         XCTAssertEqual(ShellLineParser.keychainServiceArgument(in: original)?.name, "demo/old")
-        XCTAssertEqual(ShellConfigWriter.editedKeychainLookup(service: "demo/old", originalService: "demo/old", originalLookup: original), original)
-        let edited = ShellConfigWriter.editedKeychainLookup(service: " sample's service ", originalService: "demo/old", originalLookup: original)
+        XCTAssertEqual(try ShellConfigWriter.editedKeychainLookup(service: "demo/old", originalService: "demo/old", originalLookup: original), original)
+        let edited = try ShellConfigWriter.editedKeychainLookup(service: " sample's service ", originalService: "demo/old", originalLookup: original)
         XCTAssertTrue(edited.contains("-a 'demo-account'"))
         XCTAssertEqual(ShellLineParser.keychainServiceArgument(in: edited)?.name, " sample's service ")
         let script = try fixture("export SAMPLE=\(edited)\n")
