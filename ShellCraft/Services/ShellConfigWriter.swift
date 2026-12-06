@@ -42,13 +42,14 @@ struct ShellConfigWriter {
     // MARK: - Line Generation
 
     /// Generates an alias line: `alias name='expansion'`
-    static func generateAliasLine(name: String, expansion: String, enabled: Bool = true) -> String {
+    static func generateAliasLine(name: String, expansion: String, enabled: Bool = true, category: AliasCategory? = nil) -> String {
         let prefix = enabled ? "" : "# "
+        let metadata = category.flatMap { $0 == AliasCategory.infer(from: name, expansion: expansion) ? nil : " # shellcraft-category: \($0.rawValue)" } ?? ""
         // Use single quotes unless the expansion contains single quotes
         if expansion.contains("'") {
-            return "\(prefix)alias \(name)=\"\(expansion)\""
+            return "\(prefix)alias \(name)=\"\(expansion)\"\(metadata)"
         }
-        return "\(prefix)alias \(name)='\(expansion)'"
+        return "\(prefix)alias \(name)='\(expansion)'\(metadata)"
     }
 
     /// Generates a commented-out alias line: `# alias name='expansion'`
@@ -58,18 +59,15 @@ struct ShellConfigWriter {
 
     /// Generates a function block
     static func generateFunctionBlock(name: String, body: String) -> String {
-        let indentedBody = body.components(separatedBy: "\n").map { line in
-            line.isEmpty ? "" : "  \(line)"
-        }.joined(separator: "\n")
-        return "\(name)() {\n\(indentedBody)\n}"
+        // Function bodies are shell source: indentation can change heredoc
+        // delimiters and literal contents, so preserve it verbatim.
+        return "\(name)() {\n\(body)\n}"
     }
 
     /// Generates an export line: `export KEY="value"`
     static func generateExportLine(key: String, value: String) -> String {
-        // If value contains $( ) subshell or variable references, don't quote with single quotes
-        if value.contains("$(") || value.contains("`") {
-            return "export \(key)=\(value)"
-        }
+        // Double quotes retain assignment whitespace while allowing the shell
+        // to evaluate variable and command substitutions inside the value.
         return "export \(key)=\"\(value)\""
     }
 
@@ -112,7 +110,8 @@ struct ShellConfigWriter {
         lines[lineIndex] = generateAliasLine(
             name: alias.name,
             expansion: alias.expansion,
-            enabled: alias.isEnabled
+            enabled: alias.isEnabled,
+            category: alias.category
         )
     }
 

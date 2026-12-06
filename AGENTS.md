@@ -137,6 +137,8 @@ ShellCraft/
 
 ### Key Conventions
 
+- **Alias categories**: Explicit overrides are stored as inline `# shellcraft-category: Network` metadata comments. Unmarked definitions use inference. Preserve metadata through parsing, saving, and import/export; do not regenerate unchanged definitions.
+
 - **SaveBar pattern**: All editable sections show a `SaveBar` at the bottom when `hasUnsavedChanges` is true. Changes are only written on explicit Save; Discard reverts to the loaded state.
 - **Import/Export**: Each section implements `exportData()`, `previewImport(_:)`, `applyImport(_:)`. Export uses `ImportExportService.export()` with `NSSavePanel`. Import shows an `ImportConfirmationSheet` preview before applying.
 - **Dirty tracking**: ViewModels compare current state against a saved snapshot (e.g., `savedSnapshot`, `originalTheme`, `originalEnabledPlugins`).

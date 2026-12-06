@@ -42,22 +42,39 @@ struct ShellLineParser {
     }
 
     /// Tries to parse an alias from a line
-    static func parseAlias(from line: String) -> (name: String, expansion: String, enabled: Bool)? {
-        let trimmedLine = line.trimmed
+    static func parseAlias(from line: String) -> (name: String, expansion: String, enabled: Bool, category: AliasCategory?)? {
+        let (definition, category) = aliasCategoryMetadata(in: line)
+        let trimmedLine = definition.trimmed
 
         if let match = trimmedLine.wholeMatch(of: aliasPattern) {
             let name = String(match.1)
             let expansion = unquote(String(match.2))
-            return (name, expansion, true)
+            return (name, expansion, true, category)
         }
 
         if let match = trimmedLine.wholeMatch(of: commentedAliasPattern) {
             let name = String(match.1)
             let expansion = unquote(String(match.2))
-            return (name, expansion, false)
+            return (name, expansion, false, category)
         }
 
         return nil
+    }
+
+    private static func aliasCategoryMetadata(in line: String) -> (String, AliasCategory?) {
+        guard let marker = line.range(of: " # shellcraft-category: ", options: .backwards),
+              let category = AliasCategory(rawValue: String(line[marker.upperBound...]).trimmed) else { return (line, nil) }
+        let prefix = String(line[..<marker.lowerBound])
+        var quote: Character?
+        var escaped = false
+        for character in prefix {
+            if escaped { escaped = false }
+            else if character == "\\" && quote != "'" { escaped = true }
+            else if let current = quote { if character == current { quote = nil } }
+            else if character == "'" || character == "\"" { quote = character }
+        }
+        guard quote == nil && !escaped else { return (line, nil) }
+        return (prefix, category)
     }
 
     /// Checks if a line starts a function definition
@@ -97,16 +114,19 @@ struct ShellLineParser {
 
         guard let match = candidate.prefixMatch(of: sourcePattern) else { return nil }
         guard let path = firstShellWord(String(match.1)) else { return nil }
-        return path.expandingHomeVariable.expandingTildeInPath
+        return path
     }
 
     /// Decode one word without interpreting or executing shell substitutions.
     private static func firstShellWord(_ text: String) -> String? {
+        let chars = Array(text)
         var word = ""
         var quote: Character?
         var escaped = false
         var started = false
-        for character in text {
+        var index = 0
+        while index < chars.count {
+            let character = chars[index]
             if escaped {
                 if quote == "\"" && !"$`\"\\\n".contains(character) { word.append("\\") }
                 if character != "\n" { word.append(character) }
@@ -114,6 +134,16 @@ struct ShellLineParser {
                 started = true
             } else if character == "\\" && quote != "'" {
                 escaped = true
+            } else if character == "$" && quote != "'" {
+                let remaining = String(chars[index...])
+                if remaining.hasPrefix("${HOME}") {
+                    word += NSHomeDirectory()
+                    index += 6
+                } else if remaining.hasPrefix("$HOME"), index + 5 == chars.count || !isVariableCharacter(chars[index + 5]) {
+                    word += NSHomeDirectory()
+                    index += 4
+                } else { word.append(character) }
+                started = true
             } else if let current = quote {
                 if character == current { quote = nil } else { word.append(character) }
                 started = true
@@ -123,11 +153,18 @@ struct ShellLineParser {
             } else if character.isWhitespace || ";&|<>".contains(character) || (character == "#" && !started) {
                 break
             } else {
-                word.append(character)
+                if character == "~" && !started && (index + 1 == chars.count || chars[index + 1] == "/") {
+                    word += NSHomeDirectory()
+                } else { word.append(character) }
                 started = true
             }
+            index += 1
         }
         return quote == nil && !escaped && !word.isEmpty ? word : nil
+    }
+
+    private static func isVariableCharacter(_ character: Character) -> Bool {
+        character.isASCII && (character.isLetter || character.isNumber || character == "_")
     }
 
     /// Scan each block once, then validate all candidates in one shell process.
@@ -158,6 +195,8 @@ struct ShellLineParser {
         var quote: Character?
         var escaped = false
         var heredocs: [(String, Bool)] = []
+        var arithmeticDepth = 0
+        var arithmeticBracketDepth = 0
         for lineIndex in start..<lines.count {
             let line = lines[lineIndex]
             if let (delimiter, stripTabs) = heredocs.first {
@@ -174,6 +213,20 @@ struct ShellLineParser {
                 else if char == "\\" && quote != "'" { escaped = true }
                 else if let current = quote { if char == current { quote = nil } }
                 else if char == "\"" || char == "'" || char == "`" { quote = char }
+                else if arithmeticBracketDepth > 0 {
+                    if char == "[" { arithmeticBracketDepth += 1 }
+                    if char == "]" { arithmeticBracketDepth -= 1 }
+                }
+                else if char == "[" && index > 0 && chars[index - 1] == "$" { arithmeticBracketDepth = 1 }
+                else if arithmeticDepth > 0 {
+                    if char == "(" { arithmeticDepth += 1 }
+                    if char == ")" { arithmeticDepth -= 1 }
+                }
+                else if char == "(" && index + 1 < chars.count && chars[index + 1] == "(" && (wordStart || (index > 0 && chars[index - 1] == "$")) {
+                    arithmeticDepth = 2
+                    index += 2
+                    continue
+                }
                 else if char == "#" && wordStart { break }
                 else if char == "<" && index + 1 < chars.count && chars[index + 1] == "<" {
                     index += 2

@@ -169,10 +169,6 @@ struct EnvVarEditorSheet: View {
             let service = keychainServiceName.trimmed.isEmpty ? "env/\(safeKey)" : keychainServiceName.trimmed
             return "export \(safeKey)=$(security find-generic-password -s '\(service)' -a \"$USER\" -w)"
         }
-        let safeValue = value
-        if safeValue.contains("$(") || safeValue.contains("`") {
-            return "export \(safeKey)=\(safeValue)"
-        }
-        return "export \(safeKey)=\"\(safeValue)\""
+        return ShellConfigWriter.generateExportLine(key: safeKey, value: value)
     }
 }

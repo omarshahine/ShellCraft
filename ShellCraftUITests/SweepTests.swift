@@ -15,6 +15,7 @@ final class SweepTests: XCTestCase {
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
         defer {
             try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
         }
         // The UI-test scheme builds a separate app identifier and Debug fixture mode.
         let app = XCUIApplication()
@@ -63,7 +64,10 @@ final class SweepTests: XCTestCase {
         try requireFixtureConfiguration()
         continueAfterFailure = false
         let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: fixture) }
+        defer {
+            try? FileManager.default.removeItem(at: fixture)
+            try? FileManager.default.removeItem(atPath: fixture.path + ".backups")
+        }
         let app = XCUIApplication()
         app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
         app.launch()

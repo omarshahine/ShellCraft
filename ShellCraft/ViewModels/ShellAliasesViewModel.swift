@@ -80,12 +80,14 @@ final class ShellAliasesViewModel {
                 // Find aliases that were updated (exist in saved snapshot with same source/line)
                 for alias in fileAliases {
                     if let original = savedSnapshot.first(where: { $0.id == alias.id }) {
+                        guard alias != original else { continue }
                         // Existing alias — update in place
                         let lineIndex = original.lineNumber - 1
                         let newLine = ShellConfigWriter.generateAliasLine(
                             name: alias.name,
                             expansion: alias.expansion,
-                            enabled: alias.isEnabled
+                            enabled: alias.isEnabled,
+                            category: alias.category
                         )
                         modifications.append(.updateLine(lineIndex, newLine))
                     }
@@ -108,7 +110,8 @@ final class ShellAliasesViewModel {
                     let line = ShellConfigWriter.generateAliasLine(
                         name: newAlias.name,
                         expansion: newAlias.expansion,
-                        enabled: newAlias.isEnabled
+                        enabled: newAlias.isEnabled,
+                        category: newAlias.category
                     )
                     modifications.append(.appendLine(line))
                 }
@@ -173,7 +176,8 @@ final class ShellAliasesViewModel {
             output += ShellConfigWriter.generateAliasLine(
                 name: alias.name,
                 expansion: alias.expansion,
-                enabled: alias.isEnabled
+                enabled: alias.isEnabled,
+                category: alias.category
             ) + "\n"
         }
         return output
@@ -189,7 +193,7 @@ final class ShellAliasesViewModel {
         for line in lines {
             guard let parsed = ShellLineParser.parseAlias(from: line) else { continue }
             if let existing = aliases.first(where: { $0.name == parsed.name }) {
-                if existing.expansion != parsed.expansion || existing.isEnabled != parsed.enabled {
+                if existing.expansion != parsed.expansion || existing.isEnabled != parsed.enabled || existing.category != (parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)) {
                     updatedItems.append(parsed.name)
                 } else {
                     unchanged += 1
@@ -216,7 +220,7 @@ final class ShellAliasesViewModel {
 
         for line in lines {
             guard let parsed = ShellLineParser.parseAlias(from: line) else { continue }
-            let category = AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
+            let category = parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
 
             if let index = aliases.firstIndex(where: { $0.name == parsed.name }) {
                 aliases[index].expansion = parsed.expansion

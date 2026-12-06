@@ -22,15 +22,19 @@ struct FileIOService {
     }
 
     /// Atomically writes content to a file (write to temp, then rename)
-    static func writeFile(at path: String, content: String, backup: Bool = true) throws {
+    static func writeFile(at path: String, content: String, backup: Bool = true, backupRoot: String = BackupService.backupRoot) throws {
         // Resolve symlinks so atomic writes target the real file, not the symlink
         let expandedPath = URL(fileURLWithPath: path.expandingTildeInPath)
             .resolvingSymlinksInPath().path
         let url = URL(fileURLWithPath: expandedPath)
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: expandedPath, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
 
         // Create backup before writing
         if backup && FileManager.default.fileExists(atPath: expandedPath) {
-            try BackupService.backup(file: expandedPath)
+            try BackupService.backup(file: expandedPath, root: backupRoot)
         }
 
         // Atomic write: write to temp file, then rename

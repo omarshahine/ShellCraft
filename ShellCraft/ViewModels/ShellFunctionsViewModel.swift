@@ -75,8 +75,10 @@ final class ShellFunctionsViewModel {
                     let end = original.lineRange.upperBound - 1
                     guard start >= 0 && end < lines.count else { continue }
                     if let function = fileFunctions.first(where: { $0.id == original.id }) {
-                        let block = ShellConfigWriter.generateFunctionBlock(name: function.name, body: function.body)
-                        lines.replaceSubrange(start...end, with: block.components(separatedBy: "\n"))
+                        if function.name != original.name || function.body != original.body {
+                            let block = ShellConfigWriter.generateFunctionBlock(name: function.name, body: function.body)
+                            lines.replaceSubrange(start...end, with: block.components(separatedBy: "\n"))
+                        }
                         if !function.description.isEmpty && start > 0 && lines[start - 1].trimmed.hasPrefix("#") {
                             lines[start - 1] = "# \(function.description)"
                         }
@@ -257,6 +259,8 @@ final class ShellFunctionsViewModel {
     }
 
     private func stripCommonIndentation(_ lines: [String]) -> String {
+        // Potential heredoc text must retain its spaces and delimiter tabs.
+        if lines.contains(where: { $0.contains("<<") }) { return lines.joined(separator: "\n") }
         let nonEmpty = lines.filter { !$0.trimmed.isEmpty }
         guard !nonEmpty.isEmpty else { return lines.joined(separator: "\n") }
         let minIndent = nonEmpty.map { $0.prefix(while: { $0 == " " || $0 == "\t" }).count }.min() ?? 0

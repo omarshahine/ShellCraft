@@ -107,6 +107,11 @@ See [AGENTS.md](AGENTS.md) for detailed architecture docs, conventions, and cont
 
 ## Key Design Decisions
 
+Alias categories are inferred unless a saved override differs from that inference.
+Overrides use an inline shell comment such as `# shellcraft-category: Network`.
+The comment travels with exports and imports, preserving the selected category
+without changing the alias command the shell runs.
+
 **Why not just edit the files directly?** You can, and ShellCraft will pick up external changes. But a GUI makes it easier to discover what's configured, avoid syntax errors, and manage things like SSH keys and Keychain secrets that are awkward from the terminal.
 
 **Why no SPM dependencies?** Everything ShellCraft needs is in the platform SDKs. No dependency management, no version conflicts, no supply chain risk.

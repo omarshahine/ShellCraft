@@ -1,7 +1,14 @@
 import Foundation
 
 struct BackupService {
-    static let backupRoot = NSHomeDirectory() + "/.config/shellcraft/backups"
+    static var backupRoot: String {
+        root(forTestFixture: ShellConfigParser.activeTestFixture)
+    }
+
+    static func root(forTestFixture fixture: String?) -> String {
+        if let fixture { return fixture + ".backups" }
+        return NSHomeDirectory() + "/.config/shellcraft/backups"
+    }
 
     /// Creates a timestamped backup of a file
     static func backup(file path: String, root: String = backupRoot) throws {

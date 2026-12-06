@@ -127,7 +127,11 @@ struct ShellConfigParser {
             }
 
             // Try parsing as source/dot command to follow sourced files
-            if let resolvedPath = ShellLineParser.parseSource(from: line) {
+            if let sourcePath = ShellLineParser.parseSource(from: line) {
+                // Resolve relative literal words before FileIO's user-facing
+                // tilde shorthand can reinterpret a quoted or escaped '~'.
+                let absolutePath = sourcePath.hasPrefix("/") ? sourcePath : FileManager.default.currentDirectoryPath + "/" + sourcePath
+                let resolvedPath = URL(fileURLWithPath: absolutePath).standardizedFileURL.path
                 if !visitedFiles.contains(resolvedPath),
                    FileManager.default.fileExists(atPath: resolvedPath) {
                     visitedFiles.insert(resolvedPath)
@@ -153,7 +157,7 @@ struct ShellConfigParser {
 
     private static func parseAliasLine(_ line: String, sourceFile: String, lineNumber: Int) -> ShellAlias? {
         guard let parsed = ShellLineParser.parseAlias(from: line) else { return nil }
-        let category = AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
+        let category = parsed.category ?? AliasCategory.infer(from: parsed.name, expansion: parsed.expansion)
         return ShellAlias(
             name: parsed.name,
             expansion: parsed.expansion,
@@ -208,6 +212,8 @@ struct ShellConfigParser {
 
     /// Strips the common leading whitespace from a set of lines
     private static func stripCommonIndentation(_ lines: [String]) -> String {
+        // Potential heredoc text must retain its spaces and delimiter tabs.
+        if lines.contains(where: { $0.contains("<<") }) { return lines.joined(separator: "\n") }
         let nonEmptyLines = lines.filter { !$0.trimmed.isEmpty }
         guard !nonEmptyLines.isEmpty else { return lines.joined(separator: "\n") }
 

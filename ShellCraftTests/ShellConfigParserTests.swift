@@ -45,6 +45,7 @@ final class ShellConfigParserTests: XCTestCase {
         XCTAssertFalse(model.aliases[0].isEnabled)
         model.save()
         XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.aliases.first?.category, .network)
         XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("# alias sample="))
         XCTAssertFalse(model.hasUnsavedChanges)
         model.delete(try XCTUnwrap(model.aliases.first))
@@ -124,7 +125,7 @@ final class ShellConfigParserTests: XCTestCase {
         model.save()
         XCTAssertNil(model.errorMessage)
         XCTAssertEqual(model.functions.map(\.body), ["echo changed"])
-        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# before\n# between\nsecond() {\n  echo changed\n}\nalias after='echo after'\n")
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# before\n# between\nsecond() {\necho changed\n}\nalias after='echo after'\n")
     }
 
     @MainActor func testImportsUseConfiguredDestination() throws {
@@ -163,6 +164,134 @@ final class ShellConfigParserTests: XCTestCase {
         XCTAssertEqual(config.functions.map(\.name), ["valid"])
         XCTAssertEqual(config.aliases.map(\.name), ["retained"])
         XCTAssertEqual(config.functions.first?.lineRange, 6...6)
+    }
+
+    @MainActor func testSavingEditedHeredocPreservesDelimiterAndOtherFunctions() throws {
+        let original = "sample() {\ncat <<'END'\noriginal\nEND\n}\nuntouched() { echo untouched; }\n"
+        let url = try fixture(original)
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var edited = try XCTUnwrap(model.functions.first)
+        edited.body = "cat <<'END'\nchanged\nEND"
+        model.update(edited)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertTrue(saved.contains("\nEND\n}"))
+        XCTAssertTrue(saved.contains("untouched() { echo untouched; }"))
+        XCTAssertEqual(model.functions.map(\.name), ["sample", "untouched"])
+        XCTAssertEqual(model.functions.first?.body, edited.body)
+    }
+
+    @MainActor func testUnchangedHeredocRangeIsNotRegenerated() throws {
+        let block = "sample() {\n  cat <<'END'\n  literal indentation\nEND\n}\n"
+        let url = try fixture(block + "other() { echo other; }\n")
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.load()
+        var other = try XCTUnwrap(model.functions.last)
+        other.body = "echo changed"
+        model.update(other)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).hasPrefix(block))
+        XCTAssertEqual(model.functions.count, 2)
+    }
+
+    func testAliasCategoryMetadataDoesNotConsumeLiteralComments() {
+        for category in AliasCategory.allCases {
+            let line = ShellConfigWriter.generateAliasLine(name: "sample", expansion: "echo sample", enabled: false, category: category)
+            let parsed = ShellLineParser.parseAlias(from: line)
+            XCTAssertEqual(parsed?.category ?? .general, category)
+            XCTAssertEqual(parsed?.expansion, "echo sample")
+            XCTAssertEqual(parsed?.enabled, false)
+        }
+        let expansion = "echo # shellcraft-category: Network"
+        let line = ShellConfigWriter.generateAliasLine(name: "sample", expansion: expansion)
+        XCTAssertEqual(ShellLineParser.parseAlias(from: line)?.expansion, expansion)
+        XCTAssertNil(ShellLineParser.parseAlias(from: line)?.category)
+    }
+
+    func testFixtureBackupsUseOwnedRootAndRejectDirectories() throws {
+        let url = try fixture("sample")
+        let root = BackupService.root(forTestFixture: url.path)
+        XCTAssertEqual(root, url.path + ".backups")
+        guard root == url.path + ".backups" else { return }
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileIOService.writeFile(at: url.path, content: "updated", backupRoot: root)
+        let backups = URL(fileURLWithPath: root).appendingPathComponent(url.lastPathComponent)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: backups.path).count, 1)
+        let directory = try fixture()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try FileIOService.writeFile(at: directory.path, content: "must fail", backupRoot: root))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/" + directory.lastPathComponent))
+    }
+
+    func testArithmeticShiftsDoNotHideFollowingFunctions() throws {
+        let url = try fixture("shifted() {\n  echo $((1 << 2))\n  (( value = 8 >> 1 ))\n}\nfollowing() { echo following; }\n")
+        let config = try ShellConfigParser.parseSingleFile(url.path)
+        XCTAssertEqual(config.functions.map(\.name), ["shifted", "following"])
+        XCTAssertEqual(config.functions.first?.lineRange, 1...4)
+    }
+
+    func testLegacyArithmeticShiftDoesNotHideFollowingFunctions() throws {
+        let url = try fixture("shifted() {\n  echo $[1 << 2]\n}\nfollowing() { echo following; }\n")
+        XCTAssertEqual(try ShellConfigParser.parseSingleFile(url.path).functions.map(\.name), ["shifted", "following"])
+    }
+
+    @MainActor func testTabbedHeredocKeepsLiteralWhitespaceInParseAndImport() throws {
+        let body = "  cat <<-END\n  literal indentation\n\tEND"
+        let block = ShellConfigWriter.generateFunctionBlock(name: "sample", body: body)
+        let url = try fixture(block)
+        XCTAssertEqual(try ShellConfigParser.parseSingleFile(url.path).functions.first?.body, body)
+        let model = ShellFunctionsViewModel(files: [url.path])
+        model.applyImport(block)
+        XCTAssertEqual(model.functions.first?.body, body)
+    }
+
+    func testSourceExpansionRespectsQuotingAndEscapes() {
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source \$HOME/config"#), "$HOME/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source '$HOME/config'"#), "$HOME/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source "\$HOME/config""#), "$HOME/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source '~/config'"#), "~/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source \~/config"#), "~/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: #"source "$HOME/config""#), NSHomeDirectory() + "/config")
+        XCTAssertEqual(ShellLineParser.parseSource(from: "source ~/config"), NSHomeDirectory() + "/config")
+    }
+
+    func testFollowingQuotedTildeDoesNotApplyFileIOTildeExpansion() throws {
+        let root = try fixture()
+        let literalHome = root.appendingPathComponent("~")
+        try FileManager.default.createDirectory(at: literalHome, withIntermediateDirectories: true)
+        let selected = literalHome.appendingPathComponent("selected")
+        try "alias literal='echo literal'".write(to: selected, atomically: true, encoding: .utf8)
+        let configURL = root.appendingPathComponent("config")
+        try "source '~/selected'".write(to: configURL, atomically: true, encoding: .utf8)
+        let previousDirectory = FileManager.default.currentDirectoryPath
+        guard FileManager.default.changeCurrentDirectoryPath(root.path) else { return XCTFail("Could not enter synthetic fixture directory") }
+        defer { _ = FileManager.default.changeCurrentDirectoryPath(previousDirectory) }
+        let config = try ShellConfigParser.parseSingleFile(configURL.path)
+        XCTAssertEqual(config.aliases.map(\.name), ["literal"])
+        let source = try XCTUnwrap(config.aliases.first?.sourceFile)
+        XCTAssertEqual(URL(fileURLWithPath: source).resolvingSymlinksInPath(), selected.resolvingSymlinksInPath())
+    }
+
+    func testExportSubstitutionRetainsWhitespaceInsideAssignment() throws {
+        XCTAssertEqual(ShellConfigWriter.generateExportLine(key: "SAMPLE", value: " $(pwd) "), "export SAMPLE=\" $(pwd) \"")
+        XCTAssertEqual(ShellConfigWriter.generateExportLine(key: "SAMPLE", value: " `pwd` "), "export SAMPLE=\" `pwd` \"")
+        for value in [" $(printf value) ", " `printf value` "] {
+            let script = try fixture(ShellConfigWriter.generateExportLine(key: "SAMPLE", value: value) + "\nprintf '%s' \"$SAMPLE\"\n")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-f", script.path]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let result = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            XCTAssertEqual(String(data: result, encoding: .utf8), " value ")
+        }
     }
 
     func testFunctionCandidatesAreValidatedInOneBatch() {
