@@ -39,7 +39,8 @@ jobs:
             echo "::error::Tag is v${VERSION} but project.yml says ${IN_YML}."
             exit 1
           fi
-          echo "build=$(grep 'CURRENT_PROJECT_VERSION:' project.yml | head -1 | sed 's/.*: *\([0-9]*\)/\1/')" >> "$GITHUB_OUTPUT"
+          BUILD=$(ruby scripts/read-build-number.rb project.yml)
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
 
       # Select the Xcode named in .xcode-version, matched on the bundle's own
       # version since runner app names vary (27.1 ships as

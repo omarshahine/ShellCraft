@@ -10,17 +10,21 @@ struct GitConfig: Identifiable, Hashable {
     }
 
     func value(section: String, subsection: String? = nil, key: String) -> String? {
-        sections.first { $0.name == section && $0.subsection == subsection }?
-            .entries.first { $0.key == key }?.value
+        sections.reversed().filter { $0.name.lowercased() == section.lowercased() && $0.subsection == subsection }
+            .flatMap { $0.entries.reversed() }.first { $0.key.lowercased() == key.lowercased() }?.value
     }
 
     mutating func setValue(section: String, subsection: String? = nil, key: String, value: String) {
-        if let sectionIndex = sections.firstIndex(where: { $0.name == section && $0.subsection == subsection }) {
-            if let entryIndex = sections[sectionIndex].entries.firstIndex(where: { $0.key == key }) {
+        let matchingSections = sections.indices.filter { sections[$0].name.lowercased() == section.lowercased() && sections[$0].subsection == subsection }
+        for sectionIndex in matchingSections.reversed() {
+            if let entryIndex = sections[sectionIndex].entries.lastIndex(where: { $0.key.lowercased() == key.lowercased() }) {
                 sections[sectionIndex].entries[entryIndex].value = value
-            } else {
-                sections[sectionIndex].entries.append(GitConfigEntry(key: key, value: value))
+                sections[sectionIndex].entries[entryIndex].isImplicit = false
+                return
             }
+        }
+        if let sectionIndex = matchingSections.last {
+            sections[sectionIndex].entries.append(GitConfigEntry(key: key, value: value))
         } else {
             var newSection = GitConfigSection(name: section, subsection: subsection)
             newSection.entries.append(GitConfigEntry(key: key, value: value))
@@ -54,11 +58,15 @@ struct GitConfigSection: Identifiable, Hashable {
 struct GitConfigEntry: Identifiable, Hashable {
     let id: UUID
     var key: String
-    var value: String
+    var value: String {
+        didSet { isImplicit = false }
+    }
+    var isImplicit: Bool
 
-    init(id: UUID = UUID(), key: String, value: String) {
+    init(id: UUID = UUID(), key: String, value: String, isImplicit: Bool = false) {
         self.id = id
         self.key = key
         self.value = value
+        self.isImplicit = isImplicit
     }
 }

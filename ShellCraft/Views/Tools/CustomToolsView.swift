@@ -183,6 +183,7 @@ struct CustomToolsView: View {
                 Button("Install") {
                     viewModel.install(tool)
                 }
+                .disabled(viewModel.operationInProgress != nil)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
             } else {

@@ -137,10 +137,16 @@ ShellCraft/
 
 ### Key Conventions
 
+- **Alias categories**: Explicit overrides are stored as inline `# shellcraft-category: Network` metadata comments. Unmarked definitions use inference. Preserve metadata through parsing, saving, and import/export; do not regenerate unchanged definitions.
+- **Automatic category mode**: Keep the optional override separate from the resolved display category. Reopen the editor from `categoryOverride`; explicit selections remain explicit even when they match inference.
+- **Environment expressions**: Keep parsed right-hand-side shell syntax separate from editor values. Unchanged lines stay verbatim; key-only edits and import/export retain the expression. Explicit value edits clear the retained expression and use editor-value serialization.
+- **Keychain lookups**: Never derive a replacement credential from a renamed variable. Preserve retained lookups, encode service edits with `singleQuoted`, and share serialization between Save and Export.
+- **Function source**: Preserve parsed/imported body whitespace verbatim, including multiline literals. Recognized disabled aliases are definitions, not function description comments.
+
 - **SaveBar pattern**: All editable sections show a `SaveBar` at the bottom when `hasUnsavedChanges` is true. Changes are only written on explicit Save; Discard reverts to the loaded state.
 - **Import/Export**: Each section implements `exportData()`, `previewImport(_:)`, `applyImport(_:)`. Export uses `ImportExportService.export()` with `NSSavePanel`. Import shows an `ImportConfirmationSheet` preview before applying.
 - **Dirty tracking**: ViewModels compare current state against a saved snapshot (e.g., `savedSnapshot`, `originalTheme`, `originalEnabledPlugins`).
-- **`ShellConfigWriter.Modification`**: All `.zshrc` writes go through `.updateLine`, `.insertAfter`, `.deleteLine`, or `.appendLine` — applied in reverse index order for safe multi-edit.
+- **`ShellConfigWriter.Modification`**: All `.zshrc` edits, including function ranges and description comments, go through `.updateLine`, `.insertAfter`, `.deleteLine`, or `.appendLine`. Indices refer to the original source; apply the complete plan through the shared writer without shifting later anchors.
 - **Tabbed sections** (Claude Code, Oh My Zsh): Use `TabView` with `.tabViewStyle(.grouped)` and a tab enum with `rawValue`/`icon` properties.
 
 ### String Extensions (`String+Shell.swift`)

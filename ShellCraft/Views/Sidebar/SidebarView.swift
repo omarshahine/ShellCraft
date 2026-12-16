@@ -17,6 +17,8 @@ struct SidebarView: View {
                                     Circle()
                                         .fill(.orange)
                                         .frame(width: 6, height: 6)
+                                        .accessibilityElement()
+                                        .accessibilityLabel("Unsaved changes in \(section.displayName)")
                                 }
                             }
                         } icon: {

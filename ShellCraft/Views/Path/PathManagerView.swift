@@ -16,7 +16,6 @@ struct PathManagerView: View {
                 hasChanges: viewModel.hasUnsavedChanges,
                 onSave: {
                     viewModel.save()
-                    appState.markSaved(.path)
                 },
                 onDiscard: {
                     viewModel.discard()
@@ -268,13 +267,7 @@ struct PathManagerView: View {
         panel.message = "Choose a directory to add to PATH"
 
         if panel.runModal() == .OK, let url = panel.url {
-            let home = NSHomeDirectory()
-            let path = url.path
-            if path.hasPrefix(home) {
-                newPathText = "~" + path.dropFirst(home.count)
-            } else {
-                newPathText = path
-            }
+            newPathText = url.path.abbreviatingWithTildeInPath
         }
     }
 }

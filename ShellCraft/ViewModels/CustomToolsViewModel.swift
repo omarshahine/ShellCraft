@@ -66,6 +66,11 @@ extension ToolRecipe {
 
 @MainActor @Observable
 final class CustomToolsViewModel {
+    private let installPackage: @Sendable (String) async throws -> ProcessService.Result
+
+    init(installPackage: @escaping @Sendable (String) async throws -> ProcessService.Result = { try await ProcessService.run("brew install \($0.singleQuoted)") }) {
+        self.installPackage = installPackage
+    }
 
     // MARK: - Published State
 
@@ -283,6 +288,7 @@ final class CustomToolsViewModel {
     // MARK: - Install via Homebrew
 
     func install(_ tool: CustomTool) {
+        guard operationInProgress == nil else { return }
         guard let brewName = tool.brewName, !brewName.isEmpty else { return }
 
         operationInProgress = tool.name
@@ -290,8 +296,7 @@ final class CustomToolsViewModel {
 
         Task {
             do {
-                let command = "brew install \(brewName)"
-                let result = try await ProcessService.run(command)
+                let result = try await installPackage(brewName)
                 guard result.succeeded else {
                     await MainActor.run {
                         self.errorMessage = "Install failed: \(result.error)"

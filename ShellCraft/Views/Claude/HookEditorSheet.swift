@@ -14,6 +14,7 @@ struct HookEditorSheet: View {
     @State private var agentValue: String
     @State private var timeoutString: String
     @State private var hookId: UUID
+    @State private var validationError: String?
 
     enum Mode {
         case add
@@ -143,6 +144,9 @@ struct HookEditorSheet: View {
                         Text("ms")
                             .foregroundStyle(.secondary)
                     }
+                    if let validationError {
+                        Text(validationError).foregroundStyle(.red)
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -161,6 +165,13 @@ struct HookEditorSheet: View {
     }
 
     private func saveHook() {
+        let timeout: Int?
+        do {
+            timeout = try timeoutString.optionalInteger(in: 1...Int.max)
+        } catch {
+            validationError = "Timeout must be a positive whole number, or blank to clear it."
+            return
+        }
         var hook = ClaudeHook(id: hookId)
         hook.matcher = matcher.trimmed.isEmpty ? nil : matcher.trimmed
 
@@ -173,9 +184,7 @@ struct HookEditorSheet: View {
             hook.agent = agentValue.trimmed
         }
 
-        if let timeout = Int(timeoutString.trimmed), timeout > 0 {
-            hook.timeout = timeout
-        }
+        hook.timeout = timeout
 
         onSave(eventType, hook)
         dismiss()

@@ -5,10 +5,7 @@ actor PathValidator {
 
     /// Expands shell variables ($HOME, ${HOME}) and ~ in a path.
     private func expandPath(_ path: String) -> String {
-        path
-            .replacingOccurrences(of: "${HOME}", with: NSHomeDirectory())
-            .replacingOccurrences(of: "$HOME", with: NSHomeDirectory())
-            .expandingTildeInPath
+        path.expandingHomeVariable.expandingTildeInPath
     }
 
     func validate(_ path: String) -> Bool {

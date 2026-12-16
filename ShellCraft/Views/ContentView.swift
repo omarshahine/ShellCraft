@@ -21,6 +21,13 @@ struct ContentView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 800, minHeight: 500)
+        .overlay(alignment: .bottomLeading) {
+            if let fixture = ShellConfigParser.activeTestFixture {
+                Text("Fixture mode")
+                    .accessibilityIdentifier("fixture-mode")
+                    .accessibilityValue(fixture)
+            }
+        }
     }
 
     @ViewBuilder

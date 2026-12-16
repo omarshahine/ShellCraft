@@ -17,7 +17,6 @@ struct ShellAliasesView: View {
                 hasChanges: viewModel.hasUnsavedChanges,
                 onSave: {
                     viewModel.save()
-                    appState.markSaved(.aliases)
                 },
                 onDiscard: {
                     viewModel.discard()
@@ -40,7 +39,7 @@ struct ShellAliasesView: View {
         }
         .sheet(isPresented: $showingAddSheet) {
             AliasEditorSheet(alias: nil) { name, expansion, category, isEnabled in
-                viewModel.add(name: name, expansion: expansion)
+                viewModel.add(name: name, expansion: expansion, category: category, isEnabled: isEnabled)
                 appState.markUnsaved(.aliases)
             }
         }
@@ -49,7 +48,7 @@ struct ShellAliasesView: View {
                 var existing = alias
                 existing.name = name
                 existing.expansion = expansion
-                existing.category = category
+                existing.categoryOverride = category
                 existing.isEnabled = isEnabled
                 viewModel.update(existing)
                 appState.markUnsaved(.aliases)

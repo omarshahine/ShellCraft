@@ -24,7 +24,6 @@ struct GitConfigView: View {
 
             SaveBar(hasChanges: viewModel.hasUnsavedChanges, onSave: {
                 viewModel.save()
-                appState.markSaved(.gitConfig)
             }, onDiscard: {
                 viewModel.discard()
                 appState.markSaved(.gitConfig)

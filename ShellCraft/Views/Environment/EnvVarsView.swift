@@ -17,7 +17,6 @@ struct EnvVarsView: View {
                 hasChanges: viewModel.hasUnsavedChanges,
                 onSave: {
                     viewModel.save()
-                    appState.markSaved(.envVars)
                 },
                 onDiscard: {
                     viewModel.discard()

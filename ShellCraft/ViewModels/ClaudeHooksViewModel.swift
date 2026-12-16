@@ -9,6 +9,7 @@ final class ClaudeHooksViewModel {
     var hasUnsavedChanges = false
 
     private var originalHooksByEvent: [HookEventType: [ClaudeHook]] = [:]
+    private var unknownEvents: [String: [ClaudeHook]] = [:]
 
     // MARK: - Computed
 
@@ -30,11 +31,14 @@ final class ClaudeHooksViewModel {
 
     func load(from settings: ClaudeSettings) {
         var result: [HookEventType: [ClaudeHook]] = [:]
+        unknownEvents = [:]
 
         if let hooks = settings.hooks {
             for (eventKey, hookArray) in hooks {
                 if let eventType = HookEventType(rawValue: eventKey) {
                     result[eventType] = hookArray
+                } else {
+                    unknownEvents[eventKey] = hookArray
                 }
             }
         }
@@ -47,7 +51,7 @@ final class ClaudeHooksViewModel {
     // MARK: - Convert Back
 
     func toSettings() -> [String: [ClaudeHook]]? {
-        var result: [String: [ClaudeHook]] = [:]
+        var result = unknownEvents
 
         for (event, hooks) in hooksByEvent where !hooks.isEmpty {
             result[event.rawValue] = hooks

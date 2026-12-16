@@ -1,4 +1,27 @@
 name: ShellCraft
+configs:
+  Debug: debug
+  Release: release
+  UITesting: debug
+schemes:
+  ShellCraft:
+    build:
+      targets:
+        ShellCraft: all
+    test:
+      config: Debug
+      debugEnabled: false
+      targets:
+        - ShellCraftTests
+  ShellCraftUITests:
+    build:
+      targets:
+        ShellCraft: all
+    test:
+      config: UITesting
+      debugEnabled: false
+      targets:
+        - ShellCraftUITests
 options:
   preGenCommand: bash scripts/finalize-project.sh --check
   postGenCommand: bash scripts/finalize-project.sh
@@ -51,6 +74,9 @@ targets:
         # Xcode only honours those for keys it recognises and drops the rest
         # without warning.
         INFOPLIST_FILE: ShellCraft/Info.plist
+      configs:
+        UITesting:
+          PRODUCT_BUNDLE_IDENTIFIER: com.example.ShellCraftSweep
     dependencies:
       - package: Sparkle
     entitlements:
@@ -65,4 +91,15 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shahine.ShellCraftTests
+        GENERATE_INFOPLIST_FILE: true
+  ShellCraftUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: ShellCraftUITests
+    dependencies:
+      - target: ShellCraft
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.ShellCraftUITests
         GENERATE_INFOPLIST_FILE: true

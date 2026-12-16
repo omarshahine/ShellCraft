@@ -2,24 +2,24 @@ import SwiftUI
 
 struct AliasEditorSheet: View {
     let alias: ShellAlias?
-    let onSave: (String, String, AliasCategory, Bool) -> Void
+    let onSave: (String, String, AliasCategory?, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String
     @State private var expansion: String
-    @State private var category: AliasCategory
+    @State private var category: AliasCategory?
     @State private var isEnabled: Bool
     @State private var validationError: String? = nil
 
     private var isEditing: Bool { alias != nil }
 
-    init(alias: ShellAlias?, onSave: @escaping (String, String, AliasCategory, Bool) -> Void) {
+    init(alias: ShellAlias?, onSave: @escaping (String, String, AliasCategory?, Bool) -> Void) {
         self.alias = alias
         self.onSave = onSave
         _name = State(initialValue: alias?.name ?? "")
         _expansion = State(initialValue: alias?.expansion ?? "")
-        _category = State(initialValue: alias?.category ?? .general)
+        _category = State(initialValue: alias?.categoryOverride)
         _isEnabled = State(initialValue: alias?.isEnabled ?? true)
     }
 
@@ -60,8 +60,9 @@ struct AliasEditorSheet: View {
 
                 Section {
                     Picker("Category", selection: $category) {
+                        Text("Automatic").tag(nil as AliasCategory?)
                         ForEach(AliasCategory.allCases) { cat in
-                            Text(cat.rawValue).tag(cat)
+                            Text(cat.rawValue).tag(Optional(cat))
                         }
                     }
                     .pickerStyle(.menu)
@@ -138,13 +139,7 @@ struct AliasEditorSheet: View {
 
         validationError = nil
 
-        // Auto-infer category if still general and user didn't change it
-        var finalCategory = category
-        if category == .general {
-            finalCategory = AliasCategory.infer(from: trimmedName, expansion: expansion.trimmed)
-        }
-
-        onSave(trimmedName, expansion.trimmed, finalCategory, isEnabled)
+        onSave(trimmedName, expansion.trimmed, category, isEnabled)
         dismiss()
     }
 

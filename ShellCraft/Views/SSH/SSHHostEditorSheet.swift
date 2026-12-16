@@ -67,8 +67,7 @@ struct SSHHostEditorSheet: View {
                     TextField("Port", text: $port, prompt: Text("22"))
                         .help("The SSH port (default: 22)")
                         .onChange(of: port) {
-                            // Strip non-numeric characters
-                            port = port.filter { $0.isNumber }
+                            validationError = nil
                         }
                 }
 
@@ -144,7 +143,13 @@ struct SSHHostEditorSheet: View {
             options[pair.key.trimmed] = pair.value.trimmed
         }
 
-        let parsedPort: Int? = port.isEmpty ? nil : Int(port)
+        let parsedPort: Int?
+        do {
+            parsedPort = try port.optionalInteger(in: 1...65535)
+        } catch {
+            validationError = "Port must be a whole number from 1 to 65535, or blank."
+            return
+        }
 
         let result = SSHHost(
             id: host?.id ?? UUID(),
@@ -172,12 +177,7 @@ struct SSHHostEditorSheet: View {
         panel.prompt = "Select"
 
         if panel.runModal() == .OK, let url = panel.url {
-            let home = NSHomeDirectory()
-            if url.path.hasPrefix(home) {
-                identityFile = "~" + url.path.dropFirst(home.count)
-            } else {
-                identityFile = url.path
-            }
+            identityFile = url.path.abbreviatingWithTildeInPath
         }
     }
 }
