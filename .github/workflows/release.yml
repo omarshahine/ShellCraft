@@ -115,6 +115,10 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
         run: |
+          : "${ASC_KEY_ID:?Missing APP_STORE_CONNECT_API_KEY_ID}"
+          : "${ASC_ISSUER_ID:?Missing APP_STORE_CONNECT_API_ISSUER_ID}"
+          : "${ASC_PRIVATE_KEY:?Missing APP_STORE_CONNECT_API_PRIVATE_KEY}"
+
           ditto -c -k --sequesterRsrc --keepParent \
             "build/export/${SCHEME}.app" "build/notarize.zip"
           umask 077

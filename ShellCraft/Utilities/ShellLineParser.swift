@@ -9,35 +9,128 @@ struct ShellLineParser {
     nonisolated(unsafe) static let functionStartPattern = /^(\w[\w-]*)\(\)\s*\{/
     nonisolated(unsafe) static let functionKeywordPattern = /^function\s+(\w[\w-]*)\s*(\(\))?\s*\{/
 
-    // MARK: - PATH Patterns
-    nonisolated(unsafe) static let pathExportPattern = /^export\s+PATH=(.+)$/
-    nonisolated(unsafe) static let pathPrependPattern = /^PATH=["']?([^"':]+):\$PATH["']?$/
+    // MARK: - PATH Assignments
 
-    /// Separate an inline PATH comment without treating quoted # characters as syntax.
-    static func pathAssignmentParts(_ line: String) -> (assignment: String, comment: String) {
-        guard let equals = line.firstIndex(of: "=") else { return (line, "") }
+    nonisolated(unsafe) private static let pathAssignmentHead = /^[ \t]*(?:export[ \t]+)?PATH=/
+
+    struct PathAssignment {
+        struct Field {
+            let source: String
+            let openingQuote: Character?
+            let closingQuote: Character?
+            let value: String
+
+            var editablePath: String? {
+                value.isEmpty || value == "$PATH" || value == "${PATH}" ? nil : value
+            }
+
+            static func newPath(_ path: String) -> Self {
+                if path == "~" || path.hasPrefix("~/") {
+                    let source = path == "~" ? "~" : "~/" + String(path.dropFirst(2)).singleQuoted
+                    return Self(source: source, openingQuote: nil, closingQuote: nil, value: path)
+                }
+                let homePrefix = ["${HOME}", "$HOME"].first { path == $0 || path.hasPrefix($0 + "/") } ?? ""
+                let suffix = String(path.dropFirst(homePrefix.count)).doubleQuoted
+                return Self(source: homePrefix + suffix.dropFirst().dropLast(),
+                            openingQuote: "\"",
+                            closingQuote: "\"",
+                            value: path)
+            }
+        }
+
+        let prefix: String
+        let fields: [Field]
+        let comment: String
+
+        func replacingFields(with fields: [Field]) -> String {
+            prefix + Self.render(fields) + comment
+        }
+
+        static func render(_ fields: [Field]) -> String {
+            var result = ""
+            var quote: Character?
+            for (index, field) in fields.enumerated() {
+                if quote != field.openingQuote, let quote { result.append(quote) }
+                if index > 0 { result.append(":") }
+                if quote != field.openingQuote, let openingQuote = field.openingQuote {
+                    result.append(openingQuote)
+                }
+                result += field.source
+                quote = field.closingQuote
+            }
+            if let quote { result.append(quote) }
+            return result
+        }
+    }
+
+    static func parsePathAssignment(_ line: String) -> PathAssignment? {
+        guard let match = line.prefixMatch(of: pathAssignmentHead) else { return nil }
+        let prefix = String(match.0)
+        let rhs = line[match.range.upperBound...]
+        var fields: [PathAssignment.Field] = []
         var quote: Character?
+        var openingQuote: Character?
         var escaped = false
-        var whitespaceStart: String.Index?
-        for index in line.indices where index > equals {
-            let character = line[index]
+        var fieldStart = rhs.startIndex
+        var value = ""
+        var spaceStart: String.Index?
+        var closingDelimiter: (index: String.Index, quote: Character)?
+
+        func finishField(at end: String.Index) {
+            var source = rhs[fieldStart..<end]
+            var startQuote = openingQuote
+            var endQuote = quote
+            if startQuote == nil, let first = source.first, first == "'" || first == "\"" {
+                startQuote = first
+                source = source.dropFirst()
+            }
+            if let closingDelimiter, rhs.index(after: closingDelimiter.index) == end, !source.isEmpty {
+                endQuote = closingDelimiter.quote
+                source = source.dropLast()
+            }
+            fields.append(.init(source: String(source), openingQuote: startQuote, closingQuote: endQuote, value: value))
+        }
+
+        for index in rhs.indices {
+            let character = rhs[index]
+            if let spaceStart, !character.isWhitespace {
+                guard character == "#" else { return nil }
+                finishField(at: spaceStart)
+                return PathAssignment(prefix: prefix, fields: fields, comment: String(rhs[spaceStart...]))
+            }
             if escaped {
+                if quote == "\"", !"$`\\\"".contains(character) { value.append("\\") }
+                value.append(character)
                 escaped = false
             } else if character == "\\" && quote != "'" {
                 escaped = true
-            } else if let current = quote {
-                if character == current { quote = nil }
+            } else if character == ":" {
+                finishField(at: index)
+                fieldStart = rhs.index(after: index)
+                openingQuote = quote
+                closingDelimiter = nil
+                value = ""
+            } else if let activeQuote = quote {
+                if character == activeQuote {
+                    quote = nil
+                    closingDelimiter = (index, activeQuote)
+                } else {
+                    value.append(character)
+                }
             } else if character == "'" || character == "\"" {
                 quote = character
             } else if character.isWhitespace {
-                whitespaceStart = whitespaceStart ?? index
+                spaceStart = spaceStart ?? index
                 continue
-            } else if character == "#", let whitespaceStart {
-                return (String(line[..<whitespaceStart]), String(line[whitespaceStart...]))
+            } else if ";&|<>".contains(character) {
+                return nil
+            } else {
+                value.append(character)
             }
-            whitespaceStart = nil
         }
-        return (line, "")
+        guard quote == nil, !escaped else { return nil }
+        finishField(at: spaceStart ?? rhs.endIndex)
+        return PathAssignment(prefix: prefix, fields: fields, comment: "")
     }
 
     // MARK: - Environment Variable Patterns

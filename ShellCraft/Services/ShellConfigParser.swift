@@ -210,58 +210,11 @@ struct ShellConfigParser {
     // MARK: - PATH Parsing
 
     private static func parsePathLine(_ line: String, sourceFile: String, lineNumber: Int) -> [PathEntry]? {
-        let trimmedLine = line.trimmed
-        guard trimmedLine.hasPrefix("export") || trimmedLine.hasPrefix("PATH=") else { return nil }
-        let trimmed = ShellLineParser.pathAssignmentParts(trimmedLine).assignment.trimmed
-
-        // Match: export PATH="..."  or  export PATH=...
-        if let match = trimmed.wholeMatch(of: ShellLineParser.pathExportPattern) {
-            let pathValue = ShellLineParser.unquote(String(match.1))
-            return splitPathEntries(pathValue, sourceFile: sourceFile, lineNumber: lineNumber)
+        guard let assignment = ShellLineParser.parsePathAssignment(line) else { return nil }
+        return assignment.fields.enumerated().compactMap { index, field in
+            guard let path = field.editablePath else { return nil }
+            return PathEntry(path: path, order: index, sourceFile: sourceFile, lineNumber: lineNumber, fieldIndex: index)
         }
-
-        // Match: PATH="newpath:$PATH"
-        if let match = trimmed.wholeMatch(of: ShellLineParser.pathPrependPattern) {
-            let newPath = String(match.1)
-            return [PathEntry(
-                path: newPath,
-                order: 0,
-                sourceFile: sourceFile,
-                lineNumber: lineNumber
-            )]
-        }
-
-        return nil
-    }
-
-    /// Splits a PATH value like "/usr/bin:/usr/local/bin:$PATH" into individual entries,
-    /// filtering out $PATH references
-    private static func splitPathEntries(_ value: String, sourceFile: String, lineNumber: Int) -> [PathEntry] {
-        let components = value.components(separatedBy: ":")
-        var entries: [PathEntry] = []
-        var order = 0
-
-        for component in components {
-            // First try matched-pair unquote, then strip any remaining stray quotes.
-            // Stray quotes appear when a quoted group spans multiple colon-separated
-            // components, e.g. export PATH="$HOME/bin:$PATH":/usr/local/bin
-            var cleaned = ShellLineParser.unquote(component.trimmed)
-            cleaned = cleaned.replacingOccurrences(of: "\"", with: "")
-                .replacingOccurrences(of: "'", with: "")
-            // Skip $PATH, ${PATH}, and empty components
-            if cleaned.isEmpty || cleaned == "$PATH" || cleaned == "${PATH}" {
-                continue
-            }
-            entries.append(PathEntry(
-                path: cleaned,
-                order: order,
-                sourceFile: sourceFile,
-                lineNumber: lineNumber
-            ))
-            order += 1
-        }
-
-        return entries
     }
 
     // MARK: - Environment Variable Parsing

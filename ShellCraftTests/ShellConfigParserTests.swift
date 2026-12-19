@@ -1273,13 +1273,73 @@ final class PathEditorTests: XCTestCase {
                        "# keep second\nfunction sample() {\n    export PATH=\"/inside:$PATH\"\n}\n")
     }
 
+    @MainActor func testAddingDirectoryKeepsDisplayedAndEffectivePATHOrder() throws {
+        for original in ["export PATH=\"/a:$PATH\"\n", "PATH=\"/a:$PATH\"\n"] {
+            try withPATHFixture(original) { file, model in
+                model.add(path: "/b")
+                XCTAssertEqual(model.entries.map(\.path), ["/a", "/b"])
+                model.save()
+                XCTAssertNil(model.errorMessage)
+                XCTAssertEqual(model.entries.map(\.path), ["/a", "/b"])
+                XCTAssertEqual(try effectivePATH(of: file), "/a:/b:/system")
+            }
+        }
+    }
+
+    @MainActor func testRemovingDirectoryKeepsSurvivorsOnTheirSideOfInheritedPATH() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH:/b\"\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(model.entries.map(\.path), ["/b"])
+            XCTAssertEqual(try effectivePATH(of: file), "/system:/b")
+        }
+    }
+
+    @MainActor func testRemovingDirectoryPreservesMixedQuoting() throws {
+        try withPATHFixture("export PATH='/literal/$USER':/unused:$PATH\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first(where: { $0.path == "/unused" })))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/literal/$USER:/system")
+        }
+    }
+
+    @MainActor private func withPATHFixture(
+        _ original: String,
+        run: (URL, PathManagerViewModel) throws -> Void
+    ) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("zshrc")
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let model = PathManagerViewModel(configFiles: [file.path], backupRoot: root.appendingPathComponent("backups").path)
+        model.load()
+        try run(file, model)
+    }
+
+    private func effectivePATH(of file: URL) throws -> String {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        shell.arguments = ["-fc", "source \"$1\" && printf '%s' \"$PATH\"", "zsh", file.path]
+        shell.environment = ["PATH": "/system", "USER": "example"]
+        let output = Pipe()
+        shell.standardOutput = output
+        try shell.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        shell.waitUntilExit()
+        XCTAssertEqual(shell.terminationStatus, 0)
+        return String(decoding: data, as: UTF8.self)
+    }
+
     @MainActor func testSaveRollsBackEarlierFilesWhenLaterWriteFails() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let first = root.appendingPathComponent("first")
         let second = root.appendingPathComponent("second")
-        let original = "export PATH=\"/sample:$PATH\"\n"
+        let original = "export PATH=\"/sample:$PATH\""
         try original.write(to: first, atomically: true, encoding: .utf8)
         try original.write(to: second, atomically: true, encoding: .utf8)
 
