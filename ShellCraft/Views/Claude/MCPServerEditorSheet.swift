@@ -10,9 +10,10 @@ struct MCPServerEditorSheet: View {
     @State private var transport: MCPServer.Transport
     @State private var url: String
     @State private var command: String
-    @State private var argsText: String
+    @State private var arguments: MCPArgumentFields
     @State private var envEntries: [EnvKV]
     @State private var serverId: UUID
+    private let source: MCPServer.Source
 
     enum Mode {
         case add
@@ -43,18 +44,20 @@ struct MCPServerEditorSheet: View {
             _transport = State(initialValue: .stdio)
             _url = State(initialValue: "")
             _command = State(initialValue: "")
-            _argsText = State(initialValue: "")
+            _arguments = State(initialValue: MCPArgumentFields([]))
             _envEntries = State(initialValue: [])
             _serverId = State(initialValue: UUID())
+            source = .mcpJson
         case .edit(let server):
             _name = State(initialValue: server.name)
             _transport = State(initialValue: server.transport)
             _url = State(initialValue: server.url)
             _command = State(initialValue: server.command)
-            _argsText = State(initialValue: server.args.joined(separator: "\n"))
+            _arguments = State(initialValue: MCPArgumentFields(server.args))
             _envEntries = State(initialValue: server.env.map { EnvKV(key: $0.key, value: $0.value) }
                 .sorted { $0.key < $1.key })
             _serverId = State(initialValue: server.id)
+            source = server.source
         }
     }
 
@@ -90,17 +93,33 @@ struct MCPServerEditorSheet: View {
                         TextField("Command (e.g., npx, node)", text: $command)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(.body, design: .monospaced))
+                    }
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Arguments (one per line):")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    Section("Arguments") {
+                        ForEach($arguments.fields) { $argument in
+                            HStack(alignment: .top) {
+                                TextField("Argument", text: $argument.value, axis: .vertical)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(.body, design: .monospaced))
+                                    .lineLimit(1...5)
+                                    .autocorrectionDisabled()
 
-                            TextEditor(text: $argsText)
-                                .font(.system(.body, design: .monospaced))
-                                .frame(height: 60)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Button(role: .destructive) {
+                                    arguments.fields.removeAll { $0.id == argument.id }
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("Remove Argument")
+                            }
                         }
+
+                        Button {
+                            arguments.fields.append(.init(value: ""))
+                        } label: {
+                            Label("Add Argument", systemImage: "plus.circle")
+                        }
+                        .buttonStyle(.borderless)
                     }
 
                 case .http, .sse:
@@ -164,11 +183,6 @@ struct MCPServerEditorSheet: View {
     }
 
     private func saveServer() {
-        let args: [String] = argsText
-            .components(separatedBy: "\n")
-            .map(\.trimmed)
-            .filter { !$0.isEmpty }
-
         var env: [String: String] = [:]
         for entry in envEntries where !entry.key.trimmed.isEmpty {
             env[entry.key.trimmed] = entry.value
@@ -180,8 +194,9 @@ struct MCPServerEditorSheet: View {
             transport: transport,
             url: url.trimmed,
             command: command.trimmed,
-            args: args,
-            env: env
+            args: arguments.values,
+            env: env,
+            source: source
         )
 
         onSave(server)
@@ -195,4 +210,19 @@ private struct EnvKV: Identifiable {
     let id = UUID()
     var key: String
     var value: String
+}
+
+struct MCPArgumentFields {
+    struct Field: Identifiable {
+        let id = UUID()
+        var value: String
+    }
+
+    var fields: [Field]
+
+    init(_ values: [String]) {
+        fields = values.map { Field(value: $0) }
+    }
+
+    var values: [String] { fields.map(\.value) }
 }

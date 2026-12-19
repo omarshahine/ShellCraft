@@ -104,11 +104,10 @@ struct ShellConfigWriter {
     /// Generates a PATH export line from ordered entries.
     /// Produces: `export PATH="/path/one:/path/two:$PATH"`
     static func generatePathExportLine(entries: [PathEntry]) -> String {
-        let paths = entries
+        let fields = entries.filter { !$0.isReadOnly }
             .sorted(by: { $0.order < $1.order })
-            .map(\.path)
-            .joined(separator: ":")
-        return "export PATH=\"\(paths):$PATH\""
+            .map { $0.shellField ?? .newPath($0.path) }
+        return "export PATH=\(ShellLineParser.PathAssignment.render(fields + [.inheritedPATH]))"
     }
 
     // MARK: - High-Level Write Operations

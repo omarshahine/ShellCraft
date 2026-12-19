@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ShellCraft
 
@@ -1207,5 +1208,281 @@ final class ShellConfigParserTests: XCTestCase {
     func testIsNotKeychainDerived() {
         XCTAssertFalse(ShellLineParser.isKeychainDerived("plain_value"))
         XCTAssertFalse(ShellLineParser.isKeychainDerived("/usr/local/bin"))
+    }
+}
+
+
+final class CodeEditorRulerTests: XCTestCase {
+    @MainActor func testGutterFollowsVisibleTextAndSkipsWrappedFragments() {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 120, height: 80))
+        let editor = NSTextView(usingTextLayoutManager: false)
+        editor.frame = NSRect(x: 0, y: 0, width: 120, height: 900)
+        editor.textContainer?.containerSize = NSSize(width: 120, height: 900)
+        editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        editor.string = String(repeating: "long line ", count: 20) + "\nsecond\nthird\n"
+        scroll.documentView = editor
+
+        let ruler = CodeEditorRuler(scrollView: scroll, orientation: .verticalRuler)
+        ruler.updateLineStarts(editor.string)
+        let labels = ruler.labels(in: editor.bounds, editor: editor)
+        XCTAssertEqual(labels.map(\.number), [1, 2, 3, 4])
+        guard labels.count == 4 else { return }
+        XCTAssertGreaterThan(labels[1].frame.minY - labels[0].frame.minY, labels[0].frame.height * 2)
+        let scrolledViewport = NSRect(x: 0, y: labels[1].frame.minY, width: editor.bounds.width,
+                                      height: labels[2].frame.minY - labels[1].frame.minY)
+        XCTAssertEqual(ruler.labels(in: scrolledViewport, editor: editor).map(\.number), [2])
+    }
+
+    @MainActor func testLogicalLinesUseUTF16OffsetsAndKeepTrailingEmptyLine() {
+        XCTAssertEqual(CodeEditorRuler.logicalLineStarts(in: ""), [0])
+        XCTAssertEqual(CodeEditorRuler.logicalLineStarts(in: "🍎\r\nnext\n"), [0, 4, 9])
+    }
+}
+
+final class PathEditorTests: XCTestCase {
+    @MainActor func testReorderingAndRemovingPathsSavesTheirOriginalFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let primary = root.appendingPathComponent("primary.zsh")
+        let sourced = root.appendingPathComponent("extra.zsh")
+        let source = "source '\(sourced.path)'"
+        let primaryText = "# header\nexport PATH=\"$PATH:/a:/b\" # keep first\n\(source)\nPATH=\"/e:$PATH\"\n"
+        try primaryText.write(to: primary, atomically: true, encoding: .utf8)
+        try ("export PATH=\"/c:/d:$PATH\" # keep second\n" +
+             "function sample() {\n    export PATH=\"/inside:$PATH\"\n}\n")
+            .write(to: sourced, atomically: true, encoding: .utf8)
+
+        let model = PathManagerViewModel(configFiles: [primary.path], backupRoot: root.appendingPathComponent("backups").path)
+        model.load()
+        XCTAssertEqual(model.entries.map(\.path), ["/a", "/b", "/c", "/d", "/e"])
+        model.move(from: IndexSet(integer: 2), to: 0)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        model.move(from: IndexSet(integer: 4), to: 0)
+        XCTAssertEqual(model.entries.map(\.path), ["/e", "/a", "/c", "/d", "/b"])
+        model.remove(model.entries[2])
+        model.remove(model.entries[2])
+        model.save()
+
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertEqual(model.entries.map(\.path), ["/e", "/a", "/b"])
+        XCTAssertEqual(try String(contentsOf: primary, encoding: .utf8),
+                       "# header\nexport PATH=\"$PATH:/e:/a\" # keep first\n\(source)\nPATH=\"/b:$PATH\"\n")
+        XCTAssertEqual(try String(contentsOf: sourced, encoding: .utf8),
+                       "# keep second\nfunction sample() {\n    export PATH=\"/inside:$PATH\"\n}\n")
+    }
+
+    @MainActor func testAddingDirectoryKeepsDisplayedAndEffectivePATHOrder() throws {
+        for original in ["export PATH=\"/a:$PATH\"\n", "PATH=\"/a:$PATH\"\n"] {
+            try withPATHFixture(original) { file, model in
+                model.add(path: "/b")
+                XCTAssertEqual(model.entries.map(\.path), ["/a", "/b"])
+                model.save()
+                XCTAssertNil(model.errorMessage)
+                XCTAssertEqual(model.entries.map(\.path), ["/a", "/b"])
+                XCTAssertEqual(try effectivePATH(of: file), "/a:/b:/system")
+            }
+        }
+    }
+
+    @MainActor func testRemovingDirectoryKeepsSurvivorsOnTheirSideOfInheritedPATH() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH:/b\"\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(model.entries.map(\.path), ["/b"])
+            XCTAssertEqual(try effectivePATH(of: file), "/system:/b")
+        }
+    }
+
+    @MainActor func testRemovingDirectoryPreservesMixedQuoting() throws {
+        try withPATHFixture("export PATH='/literal/$USER':/unused:$PATH\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first(where: { $0.path == "/unused" })))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/literal/$USER:/system")
+        }
+    }
+
+    @MainActor func testAddedAndImportedVariablesKeepTheirShellMeaning() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            model.add(path: "$GOPATH/bin")
+            model.add(path: #"/literal/\$USER"#)
+            model.applyImport("export PATH=\"${TOOLS:-/opt/tools}/bin:$PATH\":'/literal/$HOME'")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/a:/go/bin:/literal/$USER:/opt/tools/bin:/literal/$HOME:/system")
+        }
+    }
+
+    @MainActor func testParameterExpansionStaysInOneFieldWhenEditingNeighbor() throws {
+        try withPATHFixture("export PATH=\"${TOOLS:-${FALLBACK:-/opt/tools}}/bin:/remove:$PATH\"\n") { file, model in
+            XCTAssertEqual(model.entries.map(\.path), ["${TOOLS:-${FALLBACK:-/opt/tools}}/bin", "/remove"])
+            model.remove(try XCTUnwrap(model.entries.last))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/opt/tools/bin:/system")
+            XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: ["TOOLS": "/custom"]), "/custom/bin:/system")
+        }
+    }
+
+    @MainActor func testComplexAssignmentsAreVisibleAndStayUntouched() throws {
+        let complex = [
+            #"export PATH="$(printf /tools)/bin:$PATH""#,
+            #"export PATH="/semi:$PATH"; :"#,
+            #"export PATH="/pipe:$PATH" | :"#,
+            #"export PATH="/amp:$PATH" &"#,
+            #"export PATH="/out:$PATH" >/dev/null"#,
+            #"export PATH="/in:$PATH" </dev/null"#,
+        ]
+        let original = (complex + [#"export PATH="/remove:$PATH""#, ""]).joined(separator: "\n")
+        try withPATHFixture(original) { file, model in
+            let rows = model.entries.filter(\.isReadOnly)
+            XCTAssertEqual(rows.count, complex.count)
+            XCTAssertTrue(rows.first?.path.contains("$(printf /tools)") == true)
+            model.remove(try XCTUnwrap(rows.first))
+            model.move(from: IndexSet(integer: 0), to: model.entries.count)
+            XCTAssertFalse(model.hasUnsavedChanges)
+
+            model.remove(try XCTUnwrap(model.entries.last))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), complex.joined(separator: "\n") + "\n")
+        }
+    }
+
+    @MainActor func testExportPreservesLiteralDollarAndEmbeddedQuote() throws {
+        try withPATHFixture(#"export PATH="/a\$USER:/a\"b:\$PATH:$PATH""# + "\n") { file, model in
+            try model.exportData().write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try effectivePATH(of: file), "/a$USER:/a\"b:$PATH:/system")
+        }
+    }
+
+    @MainActor func testRemovingFinalDirectoryKeepsMeaningfulEmptyComponent() throws {
+        try withPATHFixture("export PATH=\"/a::$PATH\"\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), ":/system")
+        }
+    }
+
+    @MainActor func testAddedTildePathExpandsVariablesAndKeepsEscapedDollarsLiteral() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            model.add(path: #"~/tools/$VERSION/\$USER/bin"#)
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: ["VERSION": "7"]),
+                           "/a:/example/tools/7/$USER/bin:/system")
+        }
+    }
+
+    @MainActor func testExportIncludesComplexAssignmentsVerbatim() throws {
+        let complex = #"  export PATH="$(printf /complex):$PATH"; : # preserve spacing"#
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n" + complex + "\n") { file, model in
+            let exported = model.exportData()
+            XCTAssertTrue(exported.components(separatedBy: "\n").contains(complex))
+            try exported.write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try effectivePATH(of: file), "/complex:/a:/system")
+        }
+    }
+
+    @MainActor func testAdditionUsesLastTopLevelAssignmentBeforeNestedAssignments() throws {
+        let original = """
+        export PATH="/earlier:$PATH"
+        export PATH="/unconditional:$PATH"
+        if false; then
+            export PATH="/conditional:$PATH"
+        fi
+        for item in one; do
+            if false; then
+                export PATH="/nested:$PATH"
+            fi
+        done
+
+        """
+        try withPATHFixture(original) { file, model in
+            model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/unconditional:/new:/earlier:/system")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertEqual(saved, original.replacingOccurrences(of: "/unconditional:$PATH", with: "/unconditional:/new:$PATH"))
+        }
+    }
+
+    @MainActor func testAdditionAppendsTopLevelWhenAllAssignmentsAreInBlocks() throws {
+        let original = "if false; then\n    export PATH=\"/conditional:$PATH\"\nfi\n"
+        try withPATHFixture(original) { file, model in
+            model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/new:/system")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertTrue(saved.hasSuffix("fi\n\nexport PATH=\"/new:$PATH\""))
+        }
+    }
+
+    @MainActor private func withPATHFixture(
+        _ original: String,
+        run: (URL, PathManagerViewModel) throws -> Void
+    ) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("zshrc")
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        let model = PathManagerViewModel(configFiles: [file.path], backupRoot: root.appendingPathComponent("backups").path)
+        model.load()
+        try run(file, model)
+    }
+
+    private func effectivePATH(of file: URL, extraEnvironment: [String: String] = [:]) throws -> String {
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        shell.arguments = ["-fc", "source \"$1\" && printf '%s' \"$PATH\"", "zsh", file.path]
+        shell.environment = ["PATH": "/system", "USER": "example", "GOPATH": "/go", "HOME": "/example"]
+            .merging(extraEnvironment) { _, supplied in supplied }
+        let output = Pipe()
+        shell.standardOutput = output
+        try shell.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        shell.waitUntilExit()
+        XCTAssertEqual(shell.terminationStatus, 0)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @MainActor func testSaveRollsBackEarlierFilesWhenLaterWriteFails() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("first")
+        let second = root.appendingPathComponent("second")
+        let original = "export PATH=\"/sample:$PATH\""
+        try original.write(to: first, atomically: true, encoding: .utf8)
+        try original.write(to: second, atomically: true, encoding: .utf8)
+
+        let backups = root.appendingPathComponent("backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: false)
+        let blocker = backups.appendingPathComponent(second.lastPathComponent)
+        try "block backup creation".write(to: blocker, atomically: true, encoding: .utf8)
+
+        let model = PathManagerViewModel(configFiles: [first.path, second.path], backupRoot: backups.path)
+        model.load()
+        for entry in model.entries { model.remove(entry) }
+        model.save()
+
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(model.hasUnsavedChanges)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), original)
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), original)
+
+        try FileManager.default.removeItem(at: blocker)
+        model.save()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.hasUnsavedChanges)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "")
     }
 }

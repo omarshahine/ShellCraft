@@ -200,30 +200,7 @@ final class ClaudeSettingsViewModel {
     // MARK: - Import / Export
 
     func exportData() -> String {
-        // Merge typed settings into rawJSON for round-trip safe export
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            let typedData = try encoder.encode(settings)
-            guard let typedDict = try JSONSerialization.jsonObject(with: typedData) as? [String: Any] else {
-                return "{}"
-            }
-            var merged = rawJSON
-            for key in ClaudeSettings.allCodingKeyStrings {
-                if let value = typedDict[key] {
-                    merged[key] = value
-                } else {
-                    merged.removeValue(forKey: key)
-                }
-            }
-            let data = try JSONSerialization.data(
-                withJSONObject: merged,
-                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            )
-            return String(data: data, encoding: .utf8) ?? "{}"
-        } catch {
-            return "{}"
-        }
+        (try? ClaudeSettingsService.encodedSettings(settings, rawJSON: rawJSON)) ?? "{}"
     }
 
     func previewImport(_ content: String) -> ImportPreview {

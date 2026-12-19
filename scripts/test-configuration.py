@@ -52,6 +52,30 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output.read_text().splitlines(), ['version=1', 'build=42'])
 
+    def test_notarization_checks_each_required_secret_before_packaging(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        step = re.search(r'- name: Notarize and staple\n.*?run: \|\n(.*?)(?=\n      - name: Package)', workflow, re.S)
+        self.assertIsNotNone(step)
+        secrets = {
+            'ASC_KEY_ID': 'APP_STORE_CONNECT_API_KEY_ID',
+            'ASC_ISSUER_ID': 'APP_STORE_CONNECT_API_ISSUER_ID',
+            'ASC_PRIVATE_KEY': 'APP_STORE_CONNECT_API_PRIVATE_KEY',
+        }
+        # Intercept packaging so the workflow cannot reach notarization.
+        command = 'ditto() { printf packaged; exit 0; }\n' + textwrap.dedent(step.group(1))
+        for variable, name in secrets.items():
+            with self.subTest(missing=name):
+                env = dict.fromkeys(secrets, 'synthetic')
+                env[variable] = ''
+                result = subprocess.run(['/bin/bash', '-ec', command], env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'Missing {name}', result.stderr)
+                self.assertEqual(result.stdout, '')
+        result = subprocess.run(['/bin/bash', '-ec', command], env=dict.fromkeys(secrets, 'synthetic'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'packaged')
+
     def test_build_number_scalar(self):
         for value, expected in [('2', '2'), ('"42" # build', '42'), ('"1.2.3"', '1.2.3'), ('1.20', '1.20')]:
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:

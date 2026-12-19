@@ -5,13 +5,16 @@ struct PathEntryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            // Drag handle
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.tertiary)
-                .font(.caption)
-
-            // Validity indicator
-            StatusBadge(status: entry.exists ? .valid : .invalid)
+            if entry.isReadOnly {
+                Image(systemName: "lock")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.tertiary)
+                    .font(.caption)
+                StatusBadge(status: entry.exists ? .valid : .invalid)
+            }
 
             // Path info
             VStack(alignment: .leading, spacing: 3) {
@@ -20,7 +23,11 @@ struct PathEntryRow: View {
                     .fontDesign(.monospaced)
                     .lineLimit(1)
 
-                if entry.expandedPath != entry.path {
+                if entry.isReadOnly {
+                    Text("Complex shell assignment · Read-only")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if entry.expandedPath != entry.path {
                     Text(entry.expandedPath)
                         .font(.caption)
                         .fontDesign(.monospaced)

@@ -9,9 +9,204 @@ struct ShellLineParser {
     nonisolated(unsafe) static let functionStartPattern = /^(\w[\w-]*)\(\)\s*\{/
     nonisolated(unsafe) static let functionKeywordPattern = /^function\s+(\w[\w-]*)\s*(\(\))?\s*\{/
 
-    // MARK: - PATH Patterns
-    nonisolated(unsafe) static let pathExportPattern = /^export\s+PATH=(.+)$/
-    nonisolated(unsafe) static let pathPrependPattern = /^PATH=["']?([^"':]+):\$PATH["']?$/
+    // MARK: - PATH Assignments
+
+    nonisolated(unsafe) private static let pathAssignmentHead = /^[ \t]*(?:export[ \t]+)?PATH=/
+
+    struct PathAssignment {
+        struct Field: Hashable {
+            let source: String
+            let openingQuote: Character?
+            let closingQuote: Character?
+            let value: String
+
+            var editablePath: String? {
+                let inheritsPATH = openingQuote != "'" && (source == "$PATH" || source == "${PATH}")
+                return value.isEmpty || inheritsPATH ? nil : value
+            }
+
+            static let inheritedPATH = Self(source: "$PATH", openingQuote: "\"",
+                                            closingQuote: "\"", value: "$PATH")
+
+            static func newPath(_ path: String) -> Self {
+                if path == "~" {
+                    return Self(source: path, openingQuote: nil, closingQuote: nil, value: path)
+                }
+                let hasTilde = path.hasPrefix("~/")
+                let literal = path.replacingOccurrences(of: #"\$"#, with: "$")
+                let characters = Array(path.dropFirst(hasTilde ? 2 : 0))
+                var source = ""
+                var index = 0
+                while index < characters.count {
+                    let character = characters[index]
+                    let next = index + 1
+                    if character == "\\", next < characters.count, characters[next] == "$" {
+                        source += "\\$"
+                        index += 2
+                        continue
+                    }
+                    if character == "$", next < characters.count {
+                        let end = parameterEnd(in: characters, at: index) ?? next
+                        if end > next {
+                            source += String(characters[index..<end])
+                            index = end
+                            continue
+                        }
+                        if characters[next].isLetter || characters[next] == "_" {
+                            index = next + 1
+                            while index < characters.count, isVariableCharacter(characters[index]) { index += 1 }
+                            source += "$" + String(characters[next..<index])
+                            continue
+                        }
+                    }
+                    source += String(character).doubleQuoted.dropFirst().dropLast()
+                    index += 1
+                }
+                if hasTilde {
+                    return Self(source: "~/" + "\"" + source, openingQuote: nil, closingQuote: "\"", value: literal)
+                }
+                return Self(source: source, openingQuote: "\"", closingQuote: "\"", value: literal)
+            }
+        }
+
+        let prefix: String
+        let fields: [Field]
+        let comment: String
+        var readOnlyExpression: String? = nil
+
+        func replacingFields(with fields: [Field]) -> String {
+            prefix + Self.render(fields) + comment
+        }
+
+        static func render(_ fields: [Field]) -> String {
+            var result = ""
+            var quote: Character?
+            for (index, field) in fields.enumerated() {
+                if quote != field.openingQuote, let quote { result.append(quote) }
+                if index > 0 { result.append(":") }
+                if quote != field.openingQuote, let openingQuote = field.openingQuote {
+                    result.append(openingQuote)
+                }
+                result += field.source
+                quote = field.closingQuote
+            }
+            if let quote { result.append(quote) }
+            return result
+        }
+    }
+
+    private static func parameterEnd(in characters: [Character], at start: Int) -> Int? {
+        guard start + 1 < characters.count, characters[start + 1] == "{" else { return nil }
+        var depth = 1
+        var quote: Character?
+        var escaped = false
+        var previous: Character?
+        for index in (start + 2)..<characters.count {
+            let character = characters[index]
+            defer { previous = character }
+            if escaped {
+                escaped = false
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if quote != "'", character == "`" || (character == "(" && previous == "$") {
+                return nil
+            } else if let activeQuote = quote {
+                if character == activeQuote { quote = nil }
+            } else if character == "'" || character == "\"" {
+                quote = character
+            } else if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 { return index + 1 }
+            }
+        }
+        return nil
+    }
+
+    static func parsePathAssignment(_ line: String) -> PathAssignment? {
+        guard let match = line.prefixMatch(of: pathAssignmentHead) else { return nil }
+        let prefix = String(match.0)
+        let rhs = line[match.range.upperBound...]
+        var fields: [PathAssignment.Field] = []
+        var quote: Character?
+        var openingQuote: Character?
+        var escaped = false
+        var fieldStart = rhs.startIndex
+        var value = ""
+        var spaceStart: String.Index?
+        var closingDelimiter: (index: String.Index, quote: Character)?
+
+        func finishField(at end: String.Index) {
+            var source = rhs[fieldStart..<end]
+            var startQuote = openingQuote
+            var endQuote = quote
+            if startQuote == nil, let first = source.first, first == "'" || first == "\"" {
+                startQuote = first
+                source = source.dropFirst()
+            }
+            if let closingDelimiter, rhs.index(after: closingDelimiter.index) == end, !source.isEmpty {
+                endQuote = closingDelimiter.quote
+                source = source.dropLast()
+            }
+            fields.append(.init(source: String(source), openingQuote: startQuote, closingQuote: endQuote, value: value))
+        }
+
+        let characters = Array(rhs)
+        var expansionEnd = 0
+        func readOnly() -> PathAssignment {
+            PathAssignment(prefix: prefix, fields: [], comment: "", readOnlyExpression: String(rhs).trimmed)
+        }
+
+        for (offset, index) in rhs.indices.enumerated() {
+            guard offset >= expansionEnd else { continue }
+            let character = rhs[index]
+            let next = offset + 1 < characters.count ? characters[offset + 1] : nil
+            if let spaceStart, !character.isWhitespace {
+                guard character == "#" else { return readOnly() }
+                finishField(at: spaceStart)
+                return PathAssignment(prefix: prefix, fields: fields, comment: String(rhs[spaceStart...]))
+            }
+            if escaped {
+                if quote == "\"", !"$`\\\"".contains(character) { value.append("\\") }
+                value.append(character)
+                escaped = false
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if quote != "'", character == "$", next == "{" {
+                guard let end = parameterEnd(in: characters, at: offset) else { return readOnly() }
+                value += String(characters[offset..<end])
+                expansionEnd = end
+            } else if quote != "'", character == "`" || (character == "$" && next == "(") {
+                return readOnly()
+            } else if character == ":" {
+                finishField(at: index)
+                fieldStart = rhs.index(after: index)
+                openingQuote = quote
+                closingDelimiter = nil
+                value = ""
+            } else if let activeQuote = quote {
+                if character == activeQuote {
+                    quote = nil
+                    closingDelimiter = (index, activeQuote)
+                } else {
+                    value.append(character)
+                }
+            } else if character == "'" || character == "\"" {
+                quote = character
+            } else if character.isWhitespace {
+                spaceStart = spaceStart ?? index
+                continue
+            } else if ";&|<>".contains(character) {
+                return readOnly()
+            } else {
+                value.append(character)
+            }
+        }
+        guard quote == nil, !escaped else { return readOnly() }
+        finishField(at: spaceStart ?? rhs.endIndex)
+        return PathAssignment(prefix: prefix, fields: fields, comment: "")
+    }
 
     // MARK: - Environment Variable Patterns
     nonisolated(unsafe) static let exportPattern = /^export\s+(\w+)=(.+)$/
@@ -219,7 +414,7 @@ struct ShellLineParser {
     /// No candidate prefix is repeatedly written, parsed, or launched.
     static func functionRanges(
         in lines: [String],
-        validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
+        validate: ([Int: String]) -> Set<Int> = validShellFragments
     ) -> [Int: Int] {
         functionBoundaries(in: lines, validate: validate).validated
     }
@@ -238,7 +433,7 @@ struct ShellLineParser {
 
     static func functionBoundaries(
         in lines: [String],
-        validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
+        validate: ([Int: String]) -> Set<Int> = validShellFragments
     ) -> FunctionBoundaries {
         var candidates: [Int: Int] = [:]
         var bodies: [Int: String] = [:]
@@ -384,7 +579,17 @@ struct ShellLineParser {
         return nil
     }
 
-    private static func validateFunctionBlocks(_ blocks: [Int: String]) -> Set<Int> {
+    /// A PATH assignment can accept new rows when the shell can compile the
+    /// file through that line without needing a later block terminator.
+    static func topLevelPATHLines(in lines: [String], candidates: Set<Int>) -> Set<Int> {
+        let prefixes = candidates.reduce(into: [Int: String]()) { result, line in
+            result[line] = lines.prefix(line).joined(separator: "\n") + "\n"
+        }
+        return validShellFragments(prefixes)
+    }
+
+    private static func validShellFragments(_ blocks: [Int: String]) -> Set<Int> {
+        guard !blocks.isEmpty else { return [] }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-syntax-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

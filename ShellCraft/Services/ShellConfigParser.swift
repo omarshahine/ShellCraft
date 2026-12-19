@@ -46,8 +46,8 @@ struct ShellConfigParser {
         var visitedFiles: Set<String> = []
 
         for file in files {
-            let expandedPath = file.expandingTildeInPath
-            guard FileIOService.fileExists(at: file) else { continue }
+            let expandedPath = URL(fileURLWithPath: file.expandingTildeInPath).standardizedFileURL.path
+            guard !visitedFiles.contains(expandedPath), FileIOService.fileExists(at: file) else { continue }
             visitedFiles.insert(expandedPath)
             let lines = try FileIOService.readLines(at: file)
             config.rawLines[file] = lines
@@ -210,54 +210,15 @@ struct ShellConfigParser {
     // MARK: - PATH Parsing
 
     private static func parsePathLine(_ line: String, sourceFile: String, lineNumber: Int) -> [PathEntry]? {
-        let trimmed = line.trimmed
-
-        // Match: export PATH="..."  or  export PATH=...
-        if let match = trimmed.wholeMatch(of: ShellLineParser.pathExportPattern) {
-            let pathValue = ShellLineParser.unquote(String(match.1))
-            return splitPathEntries(pathValue, sourceFile: sourceFile)
+        guard let assignment = ShellLineParser.parsePathAssignment(line) else { return nil }
+        if let expression = assignment.readOnlyExpression {
+            return [PathEntry(path: expression, sourceFile: sourceFile, lineNumber: lineNumber, isReadOnly: true)]
         }
-
-        // Match: PATH="newpath:$PATH"
-        if let match = trimmed.wholeMatch(of: ShellLineParser.pathPrependPattern) {
-            let newPath = String(match.1)
-            return [PathEntry(
-                path: newPath,
-                order: 0,
-                sourceFile: sourceFile
-            )]
+        return assignment.fields.enumerated().compactMap { index, field in
+            guard let path = field.editablePath else { return nil }
+            return PathEntry(path: path, order: index, sourceFile: sourceFile, lineNumber: lineNumber,
+                             fieldIndex: index, shellField: field)
         }
-
-        return nil
-    }
-
-    /// Splits a PATH value like "/usr/bin:/usr/local/bin:$PATH" into individual entries,
-    /// filtering out $PATH references
-    private static func splitPathEntries(_ value: String, sourceFile: String) -> [PathEntry] {
-        let components = value.components(separatedBy: ":")
-        var entries: [PathEntry] = []
-        var order = 0
-
-        for component in components {
-            // First try matched-pair unquote, then strip any remaining stray quotes.
-            // Stray quotes appear when a quoted group spans multiple colon-separated
-            // components, e.g. export PATH="$HOME/bin:$PATH":/usr/local/bin
-            var cleaned = ShellLineParser.unquote(component.trimmed)
-            cleaned = cleaned.replacingOccurrences(of: "\"", with: "")
-                .replacingOccurrences(of: "'", with: "")
-            // Skip $PATH, ${PATH}, and empty components
-            if cleaned.isEmpty || cleaned == "$PATH" || cleaned == "${PATH}" {
-                continue
-            }
-            entries.append(PathEntry(
-                path: cleaned,
-                order: order,
-                sourceFile: sourceFile
-            ))
-            order += 1
-        }
-
-        return entries
     }
 
     // MARK: - Environment Variable Parsing

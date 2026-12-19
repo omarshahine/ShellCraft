@@ -33,6 +33,14 @@ enum StatusLineValue: Codable, Equatable {
         }
     }
 
+    static func editingText(_ text: String, in current: Self?) -> Self? {
+        if case .config(var config) = current {
+            config.command = text
+            return .config(config)
+        }
+        return text.isEmpty ? nil : .text(text)
+    }
+
     /// Display text for the UI (the command string or plain text).
     var displayText: String {
         switch self {

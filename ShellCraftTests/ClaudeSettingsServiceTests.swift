@@ -3,6 +3,45 @@ import XCTest
 
 final class ClaudeSettingsServiceTests: XCTestCase {
 
+    func testClearingStructuredStatusLineKeepsItsConfiguration() throws {
+        let original = StatusLineValue.config(.init(type: "command", command: "printf ready"))
+        let edited = try XCTUnwrap(StatusLineValue.editingText("", in: original))
+        XCTAssertEqual(edited, .config(.init(type: "command", command: "")))
+        XCTAssertEqual(try JSONDecoder().decode(StatusLineValue.self, from: JSONEncoder().encode(edited)), edited)
+        XCTAssertEqual(StatusLineValue.editingText("printf done", in: edited),
+                       .config(.init(type: "command", command: "printf done")))
+        XCTAssertNil(StatusLineValue.editingText("", in: .text("plain")))
+
+        let raw: [String: Any] = ["statusLine": ["type": "command", "command": "printf ready", "padding": 2]]
+        var settings = ClaudeSettings()
+        settings.statusLine = edited
+        let saved = try ClaudeSettingsService.encodedSettings(settings, rawJSON: raw)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(saved.utf8)) as? [String: Any])
+        let statusLine = try XCTUnwrap(json["statusLine"] as? [String: Any])
+        XCTAssertEqual(statusLine["command"] as? String, "")
+        XCTAssertEqual(statusLine["padding"] as? Int, 2)
+
+        settings.statusLine = nil
+        let removed = try ClaudeSettingsService.encodedSettings(settings, rawJSON: raw)
+        let removedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(removed.utf8)) as? [String: Any])
+        XCTAssertNil(removedJSON["statusLine"])
+    }
+
+    func testMCPArgumentFieldsPreserveEmptyWhitespaceAndMultilineArguments() throws {
+        let values = ["", "  spaced  ", "first\nsecond", "", "--flag"]
+        var arguments = MCPArgumentFields(values)
+        XCTAssertEqual(arguments.values, values)
+        XCTAssertEqual(Set(arguments.fields.map(\.id)).count, values.count)
+
+        arguments.fields.remove(at: 3)
+        arguments.fields[3].value = "--edited"
+        arguments.fields.append(.init(value: ""))
+        let config = MCPServerConfig(command: "sample", args: arguments.values, transport: "stdio")
+        let encoded = try JSONEncoder().encode(config)
+        XCTAssertEqual(try JSONDecoder().decode(MCPServerConfig.self, from: encoded).args,
+                       ["", "  spaced  ", "first\nsecond", "--edited", ""])
+    }
+
     // MARK: - Settings Decoding
 
     func testDecodeValidSettings() throws {
