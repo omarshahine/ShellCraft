@@ -1368,6 +1368,62 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
+    @MainActor func testAddedTildePathExpandsVariablesAndKeepsEscapedDollarsLiteral() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            model.add(path: #"~/tools/$VERSION/\$USER/bin"#)
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: ["VERSION": "7"]),
+                           "/a:/example/tools/7/$USER/bin:/system")
+        }
+    }
+
+    @MainActor func testExportIncludesComplexAssignmentsVerbatim() throws {
+        let complex = #"  export PATH="$(printf /complex):$PATH"; : # preserve spacing"#
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n" + complex + "\n") { file, model in
+            let exported = model.exportData()
+            XCTAssertTrue(exported.components(separatedBy: "\n").contains(complex))
+            try exported.write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try effectivePATH(of: file), "/complex:/a:/system")
+        }
+    }
+
+    @MainActor func testAdditionUsesLastTopLevelAssignmentBeforeNestedAssignments() throws {
+        let original = """
+        export PATH="/earlier:$PATH"
+        export PATH="/unconditional:$PATH"
+        if false; then
+            export PATH="/conditional:$PATH"
+        fi
+        for item in one; do
+            if false; then
+                export PATH="/nested:$PATH"
+            fi
+        done
+
+        """
+        try withPATHFixture(original) { file, model in
+            model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/unconditional:/new:/earlier:/system")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertEqual(saved, original.replacingOccurrences(of: "/unconditional:$PATH", with: "/unconditional:/new:$PATH"))
+        }
+    }
+
+    @MainActor func testAdditionAppendsTopLevelWhenAllAssignmentsAreInBlocks() throws {
+        let original = "if false; then\n    export PATH=\"/conditional:$PATH\"\nfi\n"
+        try withPATHFixture(original) { file, model in
+            model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/new:/system")
+            let saved = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertTrue(saved.hasSuffix("fi\n\nexport PATH=\"/new:$PATH\""))
+        }
+    }
+
     @MainActor private func withPATHFixture(
         _ original: String,
         run: (URL, PathManagerViewModel) throws -> Void

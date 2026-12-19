@@ -29,12 +29,12 @@ struct ShellLineParser {
                                             closingQuote: "\"", value: "$PATH")
 
             static func newPath(_ path: String) -> Self {
-                if path == "~" || path.hasPrefix("~/") {
-                    let source = path == "~" ? "~" : "~/" + String(path.dropFirst(2)).singleQuoted
-                    return Self(source: source, openingQuote: nil, closingQuote: nil, value: path)
+                if path == "~" {
+                    return Self(source: path, openingQuote: nil, closingQuote: nil, value: path)
                 }
+                let hasTilde = path.hasPrefix("~/")
                 let literal = path.replacingOccurrences(of: #"\$"#, with: "$")
-                let characters = Array(path)
+                let characters = Array(path.dropFirst(hasTilde ? 2 : 0))
                 var source = ""
                 var index = 0
                 while index < characters.count {
@@ -61,6 +61,9 @@ struct ShellLineParser {
                     }
                     source += String(character).doubleQuoted.dropFirst().dropLast()
                     index += 1
+                }
+                if hasTilde {
+                    return Self(source: "~/" + "\"" + source, openingQuote: nil, closingQuote: "\"", value: literal)
                 }
                 return Self(source: source, openingQuote: "\"", closingQuote: "\"", value: literal)
             }
@@ -411,7 +414,7 @@ struct ShellLineParser {
     /// No candidate prefix is repeatedly written, parsed, or launched.
     static func functionRanges(
         in lines: [String],
-        validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
+        validate: ([Int: String]) -> Set<Int> = validShellFragments
     ) -> [Int: Int] {
         functionBoundaries(in: lines, validate: validate).validated
     }
@@ -430,7 +433,7 @@ struct ShellLineParser {
 
     static func functionBoundaries(
         in lines: [String],
-        validate: ([Int: String]) -> Set<Int> = validateFunctionBlocks
+        validate: ([Int: String]) -> Set<Int> = validShellFragments
     ) -> FunctionBoundaries {
         var candidates: [Int: Int] = [:]
         var bodies: [Int: String] = [:]
@@ -576,7 +579,17 @@ struct ShellLineParser {
         return nil
     }
 
-    private static func validateFunctionBlocks(_ blocks: [Int: String]) -> Set<Int> {
+    /// A PATH assignment can accept new rows when the shell can compile the
+    /// file through that line without needing a later block terminator.
+    static func topLevelPATHLines(in lines: [String], candidates: Set<Int>) -> Set<Int> {
+        let prefixes = candidates.reduce(into: [Int: String]()) { result, line in
+            result[line] = lines.prefix(line).joined(separator: "\n") + "\n"
+        }
+        return validShellFragments(prefixes)
+    }
+
+    private static func validShellFragments(_ blocks: [Int: String]) -> Set<Int> {
+        guard !blocks.isEmpty else { return [] }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-syntax-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

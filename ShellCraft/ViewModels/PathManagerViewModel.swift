@@ -15,6 +15,7 @@ final class PathManagerViewModel {
 
     private var rawLines: [String: [String]] = [:]
     private var savedSnapshot: [PathEntry] = []
+    private var topLevelLinesInDefaultFile: Set<Int>?
     private let configFiles: [String]
     private let backupRoot: String
 
@@ -35,6 +36,7 @@ final class PathManagerViewModel {
             let config = try ShellConfigParser.parse(files: configFiles)
             entries = config.pathEntries
             rawLines = config.rawLines
+            topLevelLinesInDefaultFile = nil
 
             // Assign sequential order based on parse order
             for index in entries.indices {
@@ -259,8 +261,22 @@ final class PathManagerViewModel {
 
     func exportData() -> String {
         var output = ImportExportService.shellHeader(section: "PATH")
-        if entries.contains(where: { !$0.isReadOnly }) {
-            output += ShellConfigWriter.generatePathExportLine(entries: entries) + "\n"
+        var editable: [PathEntry] = []
+        for entry in entries {
+            guard entry.isReadOnly else {
+                editable.append(entry)
+                continue
+            }
+            if !editable.isEmpty {
+                output += ShellConfigWriter.generatePathExportLine(entries: editable) + "\n"
+                editable.removeAll()
+            }
+            if let lineNumber = entry.lineNumber, let lines = rawLines[entry.sourceFile] {
+                output += lines[lineNumber - 1] + "\n"
+            }
+        }
+        if !editable.isEmpty {
+            output += ShellConfigWriter.generatePathExportLine(entries: editable) + "\n"
         }
         return output
     }
@@ -309,14 +325,29 @@ final class PathManagerViewModel {
 
     private func insert(_ newEntry: PathEntry) {
         var entry = newEntry
-        let lastOwnIndex = entries.lastIndex { $0.sourceFile == entry.sourceFile }
+        let fileEntries = savedSnapshot.filter { $0.sourceFile == entry.sourceFile }
+        if topLevelLinesInDefaultFile == nil {
+            let candidates = Set(fileEntries.compactMap(\.lineNumber))
+            topLevelLinesInDefaultFile = ShellLineParser.topLevelPATHLines(
+                in: rawLines[entry.sourceFile] ?? [], candidates: candidates
+            )
+        }
+
+        let topLevel = topLevelLinesInDefaultFile ?? []
+        let lastTopLevel = fileEntries.last { row in
+            row.lineNumber.map(topLevel.contains) ?? false
+        }
         let nextStartupIndex = entries.firstIndex { $0.sourceFile == configFiles.dropFirst().first }
-        let index = lastOwnIndex.map { $0 + 1 } ?? nextStartupIndex ?? entries.endIndex
-        if let lastOwnIndex {
-            let last = entries[lastOwnIndex]
-            entry.lineNumber = last.isReadOnly ? nil : last.lineNumber
-        } else if let last = savedSnapshot.last(where: { $0.sourceFile == entry.sourceFile }), !last.isReadOnly {
-            entry.lineNumber = last.lineNumber
+        let index: Int
+        if let anchor = lastTopLevel, !anchor.isReadOnly, let line = anchor.lineNumber {
+            entry.lineNumber = line
+            index = entries.lastIndex { $0.sourceFile == entry.sourceFile && $0.lineNumber == line }
+                .map { $0 + 1 }
+                ?? entries.firstIndex { $0.sourceFile == entry.sourceFile && ($0.lineNumber ?? Int.max) > line }
+                ?? nextStartupIndex ?? entries.endIndex
+        } else {
+            index = entries.lastIndex(where: { $0.sourceFile == entry.sourceFile })
+                .map { $0 + 1 } ?? nextStartupIndex ?? entries.endIndex
         }
         entries.insert(entry, at: index)
         for index in entries.indices {
