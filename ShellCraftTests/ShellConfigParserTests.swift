@@ -1305,6 +1305,69 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
+    @MainActor func testAddedAndImportedVariablesKeepTheirShellMeaning() throws {
+        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            model.add(path: "$GOPATH/bin")
+            model.add(path: #"/literal/\$USER"#)
+            model.applyImport("export PATH=\"${TOOLS:-/opt/tools}/bin:$PATH\":'/literal/$HOME'")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/a:/go/bin:/literal/$USER:/opt/tools/bin:/literal/$HOME:/system")
+        }
+    }
+
+    @MainActor func testParameterExpansionStaysInOneFieldWhenEditingNeighbor() throws {
+        try withPATHFixture("export PATH=\"${TOOLS:-${FALLBACK:-/opt/tools}}/bin:/remove:$PATH\"\n") { file, model in
+            XCTAssertEqual(model.entries.map(\.path), ["${TOOLS:-${FALLBACK:-/opt/tools}}/bin", "/remove"])
+            model.remove(try XCTUnwrap(model.entries.last))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/opt/tools/bin:/system")
+            XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: ["TOOLS": "/custom"]), "/custom/bin:/system")
+        }
+    }
+
+    @MainActor func testComplexAssignmentsAreVisibleAndStayUntouched() throws {
+        let complex = [
+            #"export PATH="$(printf /tools)/bin:$PATH""#,
+            #"export PATH="/semi:$PATH"; :"#,
+            #"export PATH="/pipe:$PATH" | :"#,
+            #"export PATH="/amp:$PATH" &"#,
+            #"export PATH="/out:$PATH" >/dev/null"#,
+            #"export PATH="/in:$PATH" </dev/null"#,
+        ]
+        let original = (complex + [#"export PATH="/remove:$PATH""#, ""]).joined(separator: "\n")
+        try withPATHFixture(original) { file, model in
+            let rows = model.entries.filter(\.isReadOnly)
+            XCTAssertEqual(rows.count, complex.count)
+            XCTAssertTrue(rows.first?.path.contains("$(printf /tools)") == true)
+            model.remove(try XCTUnwrap(rows.first))
+            model.move(from: IndexSet(integer: 0), to: model.entries.count)
+            XCTAssertFalse(model.hasUnsavedChanges)
+
+            model.remove(try XCTUnwrap(model.entries.last))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), complex.joined(separator: "\n") + "\n")
+        }
+    }
+
+    @MainActor func testExportPreservesLiteralDollarAndEmbeddedQuote() throws {
+        try withPATHFixture(#"export PATH="/a\$USER:/a\"b:\$PATH:$PATH""# + "\n") { file, model in
+            try model.exportData().write(to: file, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try effectivePATH(of: file), "/a$USER:/a\"b:$PATH:/system")
+        }
+    }
+
+    @MainActor func testRemovingFinalDirectoryKeepsMeaningfulEmptyComponent() throws {
+        try withPATHFixture("export PATH=\"/a::$PATH\"\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), ":/system")
+        }
+    }
+
     @MainActor private func withPATHFixture(
         _ original: String,
         run: (URL, PathManagerViewModel) throws -> Void
@@ -1319,11 +1382,12 @@ final class PathEditorTests: XCTestCase {
         try run(file, model)
     }
 
-    private func effectivePATH(of file: URL) throws -> String {
+    private func effectivePATH(of file: URL, extraEnvironment: [String: String] = [:]) throws -> String {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
         shell.arguments = ["-fc", "source \"$1\" && printf '%s' \"$PATH\"", "zsh", file.path]
-        shell.environment = ["PATH": "/system", "USER": "example"]
+        shell.environment = ["PATH": "/system", "USER": "example", "GOPATH": "/go", "HOME": "/example"]
+            .merging(extraEnvironment) { _, supplied in supplied }
         let output = Pipe()
         shell.standardOutput = output
         try shell.run()

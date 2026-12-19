@@ -110,8 +110,8 @@ final class PathManagerViewModel {
 
     private static func fileUpdates(entries: [PathEntry], original: [PathEntry],
                                     rawLines: [String: [String]]) -> [String: [String]] {
-        let originalByFile = Dictionary(grouping: original, by: \.sourceFile)
-        let entriesByFile = Dictionary(grouping: entries, by: \.sourceFile)
+        let originalByFile = Dictionary(grouping: original.filter { !$0.isReadOnly }, by: \.sourceFile)
+        let entriesByFile = Dictionary(grouping: entries.filter { !$0.isReadOnly }, by: \.sourceFile)
         var updates: [String: [String]] = [:]
 
         for file in Set(originalByFile.keys).union(entriesByFile.keys) {
@@ -121,19 +121,12 @@ final class PathManagerViewModel {
             let assignments = oldByLine.keys.compactMap { $0 }.reduce(into: [Int: ShellLineParser.PathAssignment]()) {
                 $0[$1] = ShellLineParser.parsePathAssignment(lines[$1 - 1])
             }
-            var sourceFields: [UUID: ShellLineParser.PathAssignment.Field] = [:]
-            for (anchor, assignment) in assignments {
-                for entry in oldByLine[anchor] ?? [] {
-                    if let index = entry.fieldIndex { sourceFields[entry.id] = assignment.fields[index] }
-                }
-            }
-
             var modifications: [ShellConfigWriter.Modification] = []
             for (anchor, assignment) in assignments {
                 let oldEntries = oldByLine[anchor] ?? []
                 let newEntries = newByLine[anchor] ?? []
                 guard newEntries.map(\.id) != oldEntries.map(\.id) else { continue }
-                if newEntries.isEmpty {
+                if newEntries.isEmpty && !assignment.fields.contains(where: { $0.value.isEmpty }) {
                     if assignment.comment.isEmpty {
                         modifications.append(.deleteLine(anchor - 1))
                     } else {
@@ -150,21 +143,17 @@ final class PathManagerViewModel {
                     if field.editablePath == nil {
                         fields.append(field)
                     } else {
-                        fields += (byIndex[index] ?? []).map { sourceFields[$0.id] ?? .newPath($0.path) }
+                        fields += (byIndex[index] ?? []).map { $0.shellField ?? .newPath($0.path) }
                     }
                     // Add rows after the final editable slot, before any trailing PATH reference.
                     if index == lastField {
-                        fields += (byIndex[nil] ?? []).map { sourceFields[$0.id] ?? .newPath($0.path) }
+                        fields += (byIndex[nil] ?? []).map { $0.shellField ?? .newPath($0.path) }
                     }
                 }
                 modifications.append(.updateLine(anchor - 1, assignment.replacingFields(with: fields)))
             }
             if let newEntries = newByLine[nil], !newEntries.isEmpty {
-                let paths = newEntries.map { sourceFields[$0.id] ?? .newPath($0.path) }
-                let inherited = ShellLineParser.PathAssignment.Field(source: "$PATH", openingQuote: "\"",
-                                                                     closingQuote: "\"", value: "$PATH")
-                let value = ShellLineParser.PathAssignment.render(paths + [inherited])
-                modifications.append(.appendLine("export PATH=\(value)"))
+                modifications.append(.appendLine(ShellConfigWriter.generatePathExportLine(entries: newEntries)))
             }
             if !modifications.isEmpty {
                 updates[file] = ShellConfigWriter.apply(modifications: modifications, to: lines)
@@ -190,10 +179,12 @@ final class PathManagerViewModel {
     // MARK: - CRUD
 
     func add(path: String) {
+        let field = ShellLineParser.PathAssignment.Field.newPath(path)
         let entry = PathEntry(
-            path: path,
+            path: field.value,
             order: entries.count,
-            sourceFile: defaultFile
+            sourceFile: defaultFile,
+            shellField: field
         )
         insert(entry)
         markDirty()
@@ -205,6 +196,7 @@ final class PathManagerViewModel {
     }
 
     func remove(_ entry: PathEntry) {
+        guard !entry.isReadOnly else { return }
         entries.removeAll { $0.id == entry.id }
         // Reassign order
         for index in entries.indices {
@@ -214,15 +206,16 @@ final class PathManagerViewModel {
     }
 
     func move(from source: IndexSet, to destination: Int) {
+        guard source.allSatisfy({ !entries[$0].isReadOnly }) else { return }
         let previousOrder = entries.map(\.id)
         var proposed = entries
         proposed.move(fromOffsets: source, toOffset: destination)
         // Project the drop onto the original source slots. A file's rows may
         // move relative to one another, including across its own assignments.
-        var byFile = Dictionary(grouping: proposed, by: \.sourceFile).mapValues { $0[...] }
+        var byFile = Dictionary(grouping: proposed.filter { !$0.isReadOnly }, by: \.sourceFile).mapValues { $0[...] }
         for index in entries.indices {
             let slot = entries[index]
-            guard var entry = byFile[slot.sourceFile]?.popFirst() else { continue }
+            guard !slot.isReadOnly, var entry = byFile[slot.sourceFile]?.popFirst() else { continue }
             entry.order = index
             entry.lineNumber = slot.lineNumber
             entry.fieldIndex = slot.fieldIndex
@@ -237,7 +230,7 @@ final class PathManagerViewModel {
 
     func validatePaths() async {
         isValidating = true
-        let validated = await PathValidator.shared.validateAll(entries)
+        let validated = await PathValidator.shared.validateAll(entries.filter { !$0.isReadOnly })
         let results = Dictionary(uniqueKeysWithValues: validated.map { ($0.id, $0) })
         for index in entries.indices {
             guard let result = results[entries[index].id] else { continue }
@@ -266,25 +259,18 @@ final class PathManagerViewModel {
 
     func exportData() -> String {
         var output = ImportExportService.shellHeader(section: "PATH")
-        if !entries.isEmpty {
+        if entries.contains(where: { !$0.isReadOnly }) {
             output += ShellConfigWriter.generatePathExportLine(entries: entries) + "\n"
         }
         return output
     }
 
     func previewImport(_ content: String) -> ImportPreview {
-        let imported = parsePathEntries(from: content)
+        let assignments = parsePathAssignments(from: content)
         let existingPaths = Set(entries.map(\.path))
-        var newItems: [String] = []
-        var unchanged = 0
-
-        for path in imported {
-            if existingPaths.contains(path) {
-                unchanged += 1
-            } else {
-                newItems.append(path)
-            }
-        }
+        let imported = assignments.flatMap { $0.fields.compactMap(\.editablePath) }
+        let newItems = imported.filter { !existingPaths.contains($0) }
+        let skippedComplex = assignments.contains { $0.readOnlyExpression != nil }
 
         return ImportPreview(
             fileName: "",
@@ -292,24 +278,22 @@ final class PathManagerViewModel {
             isReplace: false,
             newItems: newItems,
             updatedItems: [],
-            unchangedCount: unchanged,
-            warnings: []
+            unchangedCount: imported.count - newItems.count,
+            warnings: skippedComplex ? ["Complex PATH assignments are skipped."] : []
         )
     }
 
     func applyImport(_ content: String) {
-        let imported = parsePathEntries(from: content)
-        let existingPaths = Set(entries.map(\.path))
-
-        for path in imported where !existingPaths.contains(path) {
-            let entry = PathEntry(
-                path: path,
-                order: entries.count,
-                sourceFile: defaultFile
-            )
+        let imported = parsePathAssignments(from: content).flatMap(\.fields)
+        let originalCount = entries.count
+        var existingPaths = Set(entries.map(\.path))
+        for field in imported {
+            guard let path = field.editablePath, existingPaths.insert(path).inserted else { continue }
+            let entry = PathEntry(path: path, order: entries.count, sourceFile: defaultFile, shellField: field)
             insert(entry)
         }
 
+        guard entries.count != originalCount else { return }
         markDirty()
 
         Task {
@@ -317,10 +301,8 @@ final class PathManagerViewModel {
         }
     }
 
-    private func parsePathEntries(from content: String) -> [String] {
-        content.components(separatedBy: "\n").flatMap { line in
-            ShellLineParser.parsePathAssignment(line)?.fields.compactMap(\.editablePath) ?? []
-        }
+    private func parsePathAssignments(from content: String) -> [ShellLineParser.PathAssignment] {
+        content.components(separatedBy: "\n").compactMap(ShellLineParser.parsePathAssignment)
     }
 
     // MARK: - Private
@@ -330,8 +312,12 @@ final class PathManagerViewModel {
         let lastOwnIndex = entries.lastIndex { $0.sourceFile == entry.sourceFile }
         let nextStartupIndex = entries.firstIndex { $0.sourceFile == configFiles.dropFirst().first }
         let index = lastOwnIndex.map { $0 + 1 } ?? nextStartupIndex ?? entries.endIndex
-        entry.lineNumber = lastOwnIndex.flatMap { entries[$0].lineNumber }
-            ?? savedSnapshot.last(where: { $0.sourceFile == entry.sourceFile })?.lineNumber
+        if let lastOwnIndex {
+            let last = entries[lastOwnIndex]
+            entry.lineNumber = last.isReadOnly ? nil : last.lineNumber
+        } else if let last = savedSnapshot.last(where: { $0.sourceFile == entry.sourceFile }), !last.isReadOnly {
+            entry.lineNumber = last.lineNumber
+        }
         entries.insert(entry, at: index)
         for index in entries.indices {
             entries[index].order = index

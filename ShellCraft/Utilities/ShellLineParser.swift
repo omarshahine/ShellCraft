@@ -14,33 +14,62 @@ struct ShellLineParser {
     nonisolated(unsafe) private static let pathAssignmentHead = /^[ \t]*(?:export[ \t]+)?PATH=/
 
     struct PathAssignment {
-        struct Field {
+        struct Field: Hashable {
             let source: String
             let openingQuote: Character?
             let closingQuote: Character?
             let value: String
 
             var editablePath: String? {
-                value.isEmpty || value == "$PATH" || value == "${PATH}" ? nil : value
+                let inheritsPATH = openingQuote != "'" && (source == "$PATH" || source == "${PATH}")
+                return value.isEmpty || inheritsPATH ? nil : value
             }
+
+            static let inheritedPATH = Self(source: "$PATH", openingQuote: "\"",
+                                            closingQuote: "\"", value: "$PATH")
 
             static func newPath(_ path: String) -> Self {
                 if path == "~" || path.hasPrefix("~/") {
                     let source = path == "~" ? "~" : "~/" + String(path.dropFirst(2)).singleQuoted
                     return Self(source: source, openingQuote: nil, closingQuote: nil, value: path)
                 }
-                let homePrefix = ["${HOME}", "$HOME"].first { path == $0 || path.hasPrefix($0 + "/") } ?? ""
-                let suffix = String(path.dropFirst(homePrefix.count)).doubleQuoted
-                return Self(source: homePrefix + suffix.dropFirst().dropLast(),
-                            openingQuote: "\"",
-                            closingQuote: "\"",
-                            value: path)
+                let literal = path.replacingOccurrences(of: #"\$"#, with: "$")
+                let characters = Array(path)
+                var source = ""
+                var index = 0
+                while index < characters.count {
+                    let character = characters[index]
+                    let next = index + 1
+                    if character == "\\", next < characters.count, characters[next] == "$" {
+                        source += "\\$"
+                        index += 2
+                        continue
+                    }
+                    if character == "$", next < characters.count {
+                        let end = parameterEnd(in: characters, at: index) ?? next
+                        if end > next {
+                            source += String(characters[index..<end])
+                            index = end
+                            continue
+                        }
+                        if characters[next].isLetter || characters[next] == "_" {
+                            index = next + 1
+                            while index < characters.count, isVariableCharacter(characters[index]) { index += 1 }
+                            source += "$" + String(characters[next..<index])
+                            continue
+                        }
+                    }
+                    source += String(character).doubleQuoted.dropFirst().dropLast()
+                    index += 1
+                }
+                return Self(source: source, openingQuote: "\"", closingQuote: "\"", value: literal)
             }
         }
 
         let prefix: String
         let fields: [Field]
         let comment: String
+        var readOnlyExpression: String? = nil
 
         func replacingFields(with fields: [Field]) -> String {
             prefix + Self.render(fields) + comment
@@ -61,6 +90,35 @@ struct ShellLineParser {
             if let quote { result.append(quote) }
             return result
         }
+    }
+
+    private static func parameterEnd(in characters: [Character], at start: Int) -> Int? {
+        guard start + 1 < characters.count, characters[start + 1] == "{" else { return nil }
+        var depth = 1
+        var quote: Character?
+        var escaped = false
+        var previous: Character?
+        for index in (start + 2)..<characters.count {
+            let character = characters[index]
+            defer { previous = character }
+            if escaped {
+                escaped = false
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if quote != "'", character == "`" || (character == "(" && previous == "$") {
+                return nil
+            } else if let activeQuote = quote {
+                if character == activeQuote { quote = nil }
+            } else if character == "'" || character == "\"" {
+                quote = character
+            } else if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 { return index + 1 }
+            }
+        }
+        return nil
     }
 
     static func parsePathAssignment(_ line: String) -> PathAssignment? {
@@ -91,10 +149,18 @@ struct ShellLineParser {
             fields.append(.init(source: String(source), openingQuote: startQuote, closingQuote: endQuote, value: value))
         }
 
-        for index in rhs.indices {
+        let characters = Array(rhs)
+        var expansionEnd = 0
+        func readOnly() -> PathAssignment {
+            PathAssignment(prefix: prefix, fields: [], comment: "", readOnlyExpression: String(rhs).trimmed)
+        }
+
+        for (offset, index) in rhs.indices.enumerated() {
+            guard offset >= expansionEnd else { continue }
             let character = rhs[index]
+            let next = offset + 1 < characters.count ? characters[offset + 1] : nil
             if let spaceStart, !character.isWhitespace {
-                guard character == "#" else { return nil }
+                guard character == "#" else { return readOnly() }
                 finishField(at: spaceStart)
                 return PathAssignment(prefix: prefix, fields: fields, comment: String(rhs[spaceStart...]))
             }
@@ -104,6 +170,12 @@ struct ShellLineParser {
                 escaped = false
             } else if character == "\\" && quote != "'" {
                 escaped = true
+            } else if quote != "'", character == "$", next == "{" {
+                guard let end = parameterEnd(in: characters, at: offset) else { return readOnly() }
+                value += String(characters[offset..<end])
+                expansionEnd = end
+            } else if quote != "'", character == "`" || (character == "$" && next == "(") {
+                return readOnly()
             } else if character == ":" {
                 finishField(at: index)
                 fieldStart = rhs.index(after: index)
@@ -123,12 +195,12 @@ struct ShellLineParser {
                 spaceStart = spaceStart ?? index
                 continue
             } else if ";&|<>".contains(character) {
-                return nil
+                return readOnly()
             } else {
                 value.append(character)
             }
         }
-        guard quote == nil, !escaped else { return nil }
+        guard quote == nil, !escaped else { return readOnly() }
         finishField(at: spaceStart ?? rhs.endIndex)
         return PathAssignment(prefix: prefix, fields: fields, comment: "")
     }

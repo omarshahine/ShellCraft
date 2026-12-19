@@ -9,6 +9,8 @@ struct PathEntry: Identifiable, Hashable {
     var sourceFile: String
     var lineNumber: Int?
     var fieldIndex: Int?
+    let shellField: ShellLineParser.PathAssignment.Field?
+    let isReadOnly: Bool
 
     init(
         id: UUID = UUID(),
@@ -18,7 +20,9 @@ struct PathEntry: Identifiable, Hashable {
         order: Int = 0,
         sourceFile: String = "~/.zshrc",
         lineNumber: Int? = nil,
-        fieldIndex: Int? = nil
+        fieldIndex: Int? = nil,
+        shellField: ShellLineParser.PathAssignment.Field? = nil,
+        isReadOnly: Bool = false
     ) {
         self.id = id
         self.path = path
@@ -28,5 +32,7 @@ struct PathEntry: Identifiable, Hashable {
         self.sourceFile = sourceFile
         self.lineNumber = lineNumber
         self.fieldIndex = fieldIndex
+        self.shellField = shellField
+        self.isReadOnly = isReadOnly
     }
 }

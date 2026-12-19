@@ -113,6 +113,7 @@ struct PathManagerView: View {
                 List {
                     ForEach(viewModel.entries) { entry in
                         PathEntryRow(entry: entry)
+                            .moveDisabled(entry.isReadOnly)
                             .contextMenu {
                                 Button("Copy Path") {
                                     NSPasteboard.general.clearContents()
@@ -122,10 +123,12 @@ struct PathManagerView: View {
                                     let expanded = entry.path.expandingTildeInPath
                                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: expanded)
                                 }
-                                Divider()
-                                Button("Remove", role: .destructive) {
-                                    viewModel.remove(entry)
-                                    appState.markUnsaved(.path)
+                                if !entry.isReadOnly {
+                                    Divider()
+                                    Button("Remove", role: .destructive) {
+                                        viewModel.remove(entry)
+                                        appState.markUnsaved(.path)
+                                    }
                                 }
                             }
                     }

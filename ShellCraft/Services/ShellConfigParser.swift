@@ -211,9 +211,13 @@ struct ShellConfigParser {
 
     private static func parsePathLine(_ line: String, sourceFile: String, lineNumber: Int) -> [PathEntry]? {
         guard let assignment = ShellLineParser.parsePathAssignment(line) else { return nil }
+        if let expression = assignment.readOnlyExpression {
+            return [PathEntry(path: expression, sourceFile: sourceFile, lineNumber: lineNumber, isReadOnly: true)]
+        }
         return assignment.fields.enumerated().compactMap { index, field in
             guard let path = field.editablePath else { return nil }
-            return PathEntry(path: path, order: index, sourceFile: sourceFile, lineNumber: lineNumber, fieldIndex: index)
+            return PathEntry(path: path, order: index, sourceFile: sourceFile, lineNumber: lineNumber,
+                             fieldIndex: index, shellField: field)
         }
     }
 
