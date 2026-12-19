@@ -13,6 +13,33 @@ struct ShellLineParser {
     nonisolated(unsafe) static let pathExportPattern = /^export\s+PATH=(.+)$/
     nonisolated(unsafe) static let pathPrependPattern = /^PATH=["']?([^"':]+):\$PATH["']?$/
 
+    /// Separate an inline PATH comment without treating quoted # characters as syntax.
+    static func pathAssignmentParts(_ line: String) -> (assignment: String, comment: String) {
+        guard let equals = line.firstIndex(of: "=") else { return (line, "") }
+        var quote: Character?
+        var escaped = false
+        var whitespaceStart: String.Index?
+        for index in line.indices where index > equals {
+            let character = line[index]
+            if escaped {
+                escaped = false
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if let current = quote {
+                if character == current { quote = nil }
+            } else if character == "'" || character == "\"" {
+                quote = character
+            } else if character.isWhitespace {
+                whitespaceStart = whitespaceStart ?? index
+                continue
+            } else if character == "#", let whitespaceStart {
+                return (String(line[..<whitespaceStart]), String(line[whitespaceStart...]))
+            }
+            whitespaceStart = nil
+        }
+        return (line, "")
+    }
+
     // MARK: - Environment Variable Patterns
     nonisolated(unsafe) static let exportPattern = /^export\s+(\w+)=(.+)$/
 

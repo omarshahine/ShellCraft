@@ -7,6 +7,7 @@ struct PathEntry: Identifiable, Hashable {
     var exists: Bool
     var order: Int
     var sourceFile: String
+    var lineNumber: Int?
 
     init(
         id: UUID = UUID(),
@@ -14,7 +15,8 @@ struct PathEntry: Identifiable, Hashable {
         expandedPath: String = "",
         exists: Bool = true,
         order: Int = 0,
-        sourceFile: String = "~/.zshrc"
+        sourceFile: String = "~/.zshrc",
+        lineNumber: Int? = nil
     ) {
         self.id = id
         self.path = path
@@ -22,5 +24,6 @@ struct PathEntry: Identifiable, Hashable {
         self.exists = exists
         self.order = order
         self.sourceFile = sourceFile
+        self.lineNumber = lineNumber
     }
 }

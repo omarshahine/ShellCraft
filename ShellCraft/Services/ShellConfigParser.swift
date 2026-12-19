@@ -46,8 +46,8 @@ struct ShellConfigParser {
         var visitedFiles: Set<String> = []
 
         for file in files {
-            let expandedPath = file.expandingTildeInPath
-            guard FileIOService.fileExists(at: file) else { continue }
+            let expandedPath = URL(fileURLWithPath: file.expandingTildeInPath).standardizedFileURL.path
+            guard !visitedFiles.contains(expandedPath), FileIOService.fileExists(at: file) else { continue }
             visitedFiles.insert(expandedPath)
             let lines = try FileIOService.readLines(at: file)
             config.rawLines[file] = lines
@@ -210,12 +210,14 @@ struct ShellConfigParser {
     // MARK: - PATH Parsing
 
     private static func parsePathLine(_ line: String, sourceFile: String, lineNumber: Int) -> [PathEntry]? {
-        let trimmed = line.trimmed
+        let trimmedLine = line.trimmed
+        guard trimmedLine.hasPrefix("export") || trimmedLine.hasPrefix("PATH=") else { return nil }
+        let trimmed = ShellLineParser.pathAssignmentParts(trimmedLine).assignment.trimmed
 
         // Match: export PATH="..."  or  export PATH=...
         if let match = trimmed.wholeMatch(of: ShellLineParser.pathExportPattern) {
             let pathValue = ShellLineParser.unquote(String(match.1))
-            return splitPathEntries(pathValue, sourceFile: sourceFile)
+            return splitPathEntries(pathValue, sourceFile: sourceFile, lineNumber: lineNumber)
         }
 
         // Match: PATH="newpath:$PATH"
@@ -224,7 +226,8 @@ struct ShellConfigParser {
             return [PathEntry(
                 path: newPath,
                 order: 0,
-                sourceFile: sourceFile
+                sourceFile: sourceFile,
+                lineNumber: lineNumber
             )]
         }
 
@@ -233,7 +236,7 @@ struct ShellConfigParser {
 
     /// Splits a PATH value like "/usr/bin:/usr/local/bin:$PATH" into individual entries,
     /// filtering out $PATH references
-    private static func splitPathEntries(_ value: String, sourceFile: String) -> [PathEntry] {
+    private static func splitPathEntries(_ value: String, sourceFile: String, lineNumber: Int) -> [PathEntry] {
         let components = value.components(separatedBy: ":")
         var entries: [PathEntry] = []
         var order = 0
@@ -252,7 +255,8 @@ struct ShellConfigParser {
             entries.append(PathEntry(
                 path: cleaned,
                 order: order,
-                sourceFile: sourceFile
+                sourceFile: sourceFile,
+                lineNumber: lineNumber
             ))
             order += 1
         }

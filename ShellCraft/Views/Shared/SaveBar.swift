@@ -5,6 +5,8 @@ struct SaveBar: View {
     let onSave: () -> Void
     let onDiscard: () -> Void
 
+    @State private var confirmsDiscard = false
+
     var body: some View {
         if hasChanges {
             HStack {
@@ -17,7 +19,7 @@ struct SaveBar: View {
                 Spacer()
 
                 Button("Discard", role: .destructive) {
-                    onDiscard()
+                    confirmsDiscard = true
                 }
                 .keyboardShortcut(.escape, modifiers: [])
 
@@ -31,6 +33,12 @@ struct SaveBar: View {
             .padding(.vertical, 8)
             .background(.bar)
             .glassEffect(.regular, in: .rect(cornerRadius: 0))
+            .alert("Discard unsaved changes?", isPresented: $confirmsDiscard) {
+                Button("Cancel", role: .cancel) {}
+                Button("Discard Changes", role: .destructive, action: onDiscard)
+            } message: {
+                Text("Your edits since the last save will be lost.")
+            }
         }
     }
 }

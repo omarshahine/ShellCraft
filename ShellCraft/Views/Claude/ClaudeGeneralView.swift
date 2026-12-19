@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ClaudeGeneralView: View {
     @Bindable var viewModel: ClaudeSettingsViewModel
+    @State private var confirmsStatusLineRemoval = false
 
     private let modelOptions = [
         ("", "Default"),
@@ -129,18 +130,27 @@ struct ClaudeGeneralView: View {
                 TextField("Status line text", text: Binding(
                     get: { viewModel.settings.statusLine?.displayText ?? "" },
                     set: { newValue in
-                        if newValue.isEmpty {
-                            viewModel.settings.statusLine = nil
-                        } else if case .config(var config) = viewModel.settings.statusLine {
-                            config.command = newValue
-                            viewModel.settings.statusLine = .config(config)
-                        } else {
-                            viewModel.settings.statusLine = .text(newValue)
-                        }
+                        viewModel.settings.statusLine = StatusLineValue.editingText(
+                            newValue, in: viewModel.settings.statusLine
+                        )
                     }
                 ))
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 400)
+                if viewModel.settings.statusLine != nil {
+                    Button("Remove…", role: .destructive) {
+                        confirmsStatusLineRemoval = true
+                    }
+                    .accessibilityLabel("Remove Status Line")
+                    .alert("Remove the status line?", isPresented: $confirmsStatusLineRemoval) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Remove Status Line", role: .destructive) {
+                            viewModel.settings.statusLine = nil
+                        }
+                    } message: {
+                        Text("Saving will remove the status line configuration.")
+                    }
+                }
             }
 
             Toggle("Show Turn Duration", isOn: Binding(

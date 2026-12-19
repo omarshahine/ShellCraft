@@ -76,21 +76,24 @@ struct ClaudeSettingsService {
     }
 
     static func saveSettings(_ settings: ClaudeSettings, rawJSON: [String: Any]) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let typedData = try encoder.encode(settings)
+        let content = try encodedSettings(settings, rawJSON: rawJSON)
+        try FileIOService.writeFile(at: settingsPath, content: content + "\n")
+    }
+
+    static func encodedSettings(_ settings: ClaudeSettings, rawJSON: [String: Any]) throws -> String {
+        let typedData = try JSONEncoder().encode(settings)
         guard let typedDict = try JSONSerialization.jsonObject(with: typedData) as? [String: Any] else {
             throw ClaudeSettingsError.encodingFailed
         }
 
-        // Start with raw JSON (preserves unknown keys like sandbox)
+        // Preserve unknown settings at the root and inside a structured status line.
         var merged = rawJSON
         for key in ClaudeSettings.allCodingKeyStrings {
-            if let value = typedDict[key] {
-                merged[key] = value
-            } else {
-                merged.removeValue(forKey: key)
-            }
+            merged[key] = typedDict[key]
+        }
+        if let original = rawJSON["statusLine"] as? [String: Any],
+           let edited = typedDict["statusLine"] as? [String: Any] {
+            merged["statusLine"] = original.merging(edited) { _, new in new }
         }
 
         let mergedData = try JSONSerialization.data(
@@ -100,7 +103,7 @@ struct ClaudeSettingsService {
         guard let content = String(data: mergedData, encoding: .utf8) else {
             throw ClaudeSettingsError.encodingFailed
         }
-        try FileIOService.writeFile(at: settingsPath, content: content + "\n")
+        return content
     }
 
     // MARK: - MCP Config

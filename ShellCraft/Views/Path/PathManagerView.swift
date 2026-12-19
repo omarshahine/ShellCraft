@@ -131,8 +131,16 @@ struct PathManagerView: View {
                     }
                     .onMove { source, destination in
                         viewModel.move(from: source, to: destination)
-                        appState.markUnsaved(.path)
                     }
+                }
+                .safeAreaInset(edge: .top) {
+                    Text("Dragging changes the order within each source file.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 4)
+                        .background(.bar)
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
             }

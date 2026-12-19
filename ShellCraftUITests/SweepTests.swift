@@ -1,6 +1,49 @@
 import XCTest
 
 final class SweepTests: XCTestCase {
+    @MainActor func testDiscardButtonAndEscapeRequireConfirmation() throws {
+        try requireFixtureConfiguration()
+        continueAfterFailure = false
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent("shellcraft-ui-\(UUID().uuidString)")
+        let original = "alias sample='echo sample'\n"
+        try original.write(to: fixture, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        let app = XCUIApplication()
+        app.launchEnvironment["SHELLCRAFT_TEST_CONFIG"] = fixture.path
+        app.launch()
+        defer { app.terminate() }
+        let fixtureMode = app.staticTexts["fixture-mode"]
+        XCTAssertTrue(fixtureMode.waitForExistence(timeout: 10))
+        XCTAssertEqual(fixtureMode.value as? String, fixture.path)
+        app.staticTexts["Aliases"].click()
+        app.buttons["Add Alias"].click()
+        let sheet = app.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        let name = sheet.textFields["Alias Name"]
+        name.click()
+        name.typeText("another")
+        let command = sheet.textFields["Command or expansion"]
+        command.click()
+        command.typeText("echo another")
+        sheet.buttons["Save"].click()
+        let unsaved = app.staticTexts["Unsaved Changes"]
+        XCTAssertTrue(unsaved.waitForExistence(timeout: 3))
+
+        app.buttons["Discard"].click()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["Cancel"].click()
+        XCTAssertTrue(unsaved.exists)
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        XCTAssertTrue(unsaved.exists)
+        alert.buttons["Discard Changes"].click()
+        XCTAssertFalse(unsaved.exists)
+        XCTAssertEqual(try String(contentsOf: fixture, encoding: .utf8), original)
+    }
+
     @MainActor func testEnvironmentPreviewRetainsLiteralExpression() throws {
         try requireFixtureConfiguration()
         continueAfterFailure = false
