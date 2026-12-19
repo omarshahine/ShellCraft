@@ -73,8 +73,8 @@ jobs:
 
       - name: Import Developer ID certificate
         env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          MACOS_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ github.run_id }}
         run: |
           echo "$MACOS_CERTIFICATE" | base64 --decode > /tmp/certificate.p12
@@ -111,15 +111,21 @@ jobs:
 
       - name: Notarize and staple
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY }}
         run: |
           ditto -c -k --sequesterRsrc --keepParent \
             "build/export/${SCHEME}.app" "build/notarize.zip"
+          umask 077
+          ASC_KEY_FILE="$(mktemp "${RUNNER_TEMP}/shellcraft-notary.XXXXXXXX")"
+          trap 'rm -f "$ASC_KEY_FILE"' EXIT
+          printf '%s' "$ASC_PRIVATE_KEY" > "$ASC_KEY_FILE"
+          unset ASC_PRIVATE_KEY
           xcrun notarytool submit "build/notarize.zip" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_APP_PASSWORD" \
-            --team-id "$TEAM_ID" \
+            --key "$ASC_KEY_FILE" \
+            --key-id "$ASC_KEY_ID" \
+            --issuer "$ASC_ISSUER_ID" \
             --wait
           xcrun stapler staple "build/export/${SCHEME}.app"
           xcrun stapler validate "build/export/${SCHEME}.app"
