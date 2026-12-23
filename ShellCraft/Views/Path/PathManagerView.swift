@@ -52,6 +52,7 @@ struct PathManagerView: View {
                 } label: {
                     Label("Add Path", systemImage: "plus")
                 }
+                .disabled(viewModel.isInsertionPending)
                 RevealInFinderButton(path: "~/.zshrc")
             }
         }
@@ -234,10 +235,11 @@ struct PathManagerView: View {
     private func addPath() {
         let path = newPathText.trimmed
         guard !path.isEmpty else { return }
-        newPathText = ""
         showingAddSheet = false
         Task {
-            await viewModel.add(path: path)
+            if await viewModel.add(path: path) {
+                newPathText = ""
+            }
         }
     }
 

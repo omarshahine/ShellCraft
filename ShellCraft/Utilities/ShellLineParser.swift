@@ -30,10 +30,11 @@ struct ShellLineParser {
                     case literal(Character)
                     case homeDirectory
                     case variable(String)
+                    case parameterExpression(String)
                 }
 
                 case parts([Part])
-                case opaque(Field)
+                case legacyValue(String)
             }
 
             var importIdentity: ImportIdentity {
@@ -41,7 +42,7 @@ struct ShellLineParser {
                 var remaining = source[...]
                 var quote = openingQuote
                 if quote == nil && remaining.first == "~" {
-                    guard remaining == "~" || remaining.hasPrefix("~/") else { return .opaque(self) }
+                    guard remaining == "~" || remaining.hasPrefix("~/") else { return .legacyValue(value) }
                     parts.append(.homeDirectory)
                     remaining.removeFirst()
                 }
@@ -61,8 +62,13 @@ struct ShellLineParser {
                         } else if let variable = remaining.prefixMatch(of: /^\{([a-zA-Z_][a-zA-Z0-9_]*)\}/) {
                             parts.append(.variable(String(variable.1)))
                             remaining = remaining[variable.range.upperBound...]
+                        } else if remaining.first == "{" {
+                            let expression = Array("$" + remaining)
+                            guard let end = parameterEnd(in: expression, at: 0) else { return .legacyValue(value) }
+                            parts.append(.parameterExpression(String(expression.prefix(end))))
+                            remaining = remaining.dropFirst(end - 1)
                         } else {
-                            return .opaque(self)
+                            return .legacyValue(value)
                         }
                     } else if character == quote {
                         quote = nil
@@ -634,17 +640,25 @@ struct ShellLineParser {
     static func pathInsertionPoint(in lines: [String]) -> Int? {
         let endOfFile = lines.count + 1
         var prefixes: [Int: String] = [:]
-        var continuesCommand = false
+        var needsCommand = false
+        var joinsNextLine = false
         for (index, line) in lines.enumerated() {
+            // The final empty component represents the file's terminal newline.
+            if index == lines.count - 1 && line.isEmpty { break }
             let trimmed = line.trimmed
-            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
-            if !continuesCommand, line.prefixMatch(of: pathAssignmentHead) != nil {
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                joinsNextLine = false
+                continue
+            }
+            if !needsCommand, !joinsNextLine, line.prefixMatch(of: pathAssignmentHead) != nil {
                 let lineNumber = index + 1
                 prefixes[lineNumber] = lines.prefix(lineNumber).joined(separator: "\n") + "\n"
             }
-            continuesCommand = mightContinueCommand(trimmed)
+            let continuation = commandContinuation(in: line)
+            if trimmed != "\\" { needsCommand = continuation.needsCommand }
+            joinsNextLine = continuation.joinsNextLine
         }
-        guard !continuesCommand else { return nil }
+        guard !needsCommand, !joinsNextLine else { return nil }
         prefixes[endOfFile] = lines.joined(separator: "\n") + "\n"
         let valid = validShellFragments(prefixes)
         guard valid.contains(endOfFile) else { return nil }
@@ -653,9 +667,9 @@ struct ShellLineParser {
 
     // A trailing operator can compile at EOF even when the next command
     // becomes its right-hand side. Ignore operators inside inline comments.
-    private static func mightContinueCommand(_ line: String) -> Bool {
+    private static func commandContinuation(in line: String) -> (needsCommand: Bool, joinsNextLine: Bool) {
         func endsInOperator(_ source: String) -> Bool {
-            source.hasSuffix("&&") || source.hasSuffix("|") || source.hasSuffix("\\")
+            source.hasSuffix("&&") || source.hasSuffix("|") || source.hasSuffix("|&")
         }
 
         var quote: Character?
@@ -672,7 +686,7 @@ struct ShellLineParser {
             } else if character == "'" || character == "\"" || character == "`" {
                 quote = character
             } else if character == "#" && wordStart && !line[..<index].hasSuffix("(") {
-                return endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces))
+                return (endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces)), false)
             }
             if character == "#", quote != nil,
                endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces)) {
@@ -681,7 +695,8 @@ struct ShellLineParser {
             wordStart = quote == nil && (character.isWhitespace || ";&|()".contains(character))
         }
         // An open quote may be a closing quote from a previous physical line.
-        return endsInOperator(line) || (quote != nil && possibleMultilineContinuation)
+        let command = escaped ? line.dropLast().trimmingCharacters(in: .whitespaces) : line.trimmed
+        return (endsInOperator(command) || (quote != nil && possibleMultilineContinuation), escaped)
     }
 
     private static func validShellFragments(_ blocks: [Int: String]) -> Set<Int> {

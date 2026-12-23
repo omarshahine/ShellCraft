@@ -1378,13 +1378,13 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testExportCommentsOutComplexAssignments() async throws {
+    @MainActor func testExportIncludesComplexAssignmentsVerbatim() async throws {
         let complex = #"  export PATH="$(printf /complex):$PATH"; : # preserve spacing"#
         try await withPATHFixture("export PATH=\"/a:$PATH\"\n" + complex + "\n") { file, model in
             let exported = model.exportData()
-            XCTAssertTrue(exported.components(separatedBy: "\n").contains("# " + complex))
+            XCTAssertTrue(exported.components(separatedBy: "\n").contains(complex))
             try exported.write(to: file, atomically: true, encoding: .utf8)
-            XCTAssertEqual(try effectivePATH(of: file), "/a:/system")
+            XCTAssertEqual(try effectivePATH(of: file), "/complex:/a:/system")
         }
     }
 
@@ -1558,11 +1558,96 @@ final class PathEditorTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
 
             resume.continuation.finish()
-            await addition.value
+            let added = await addition.value
+            XCTAssertTrue(added)
             XCTAssertFalse(model.isInsertionPending)
             model.save()
             XCTAssertNil(model.errorMessage)
             XCTAssertEqual(try effectivePATH(of: file), "/keep:/new:/system")
+        }
+    }
+
+    @MainActor func testBackslashBeforeBlankOrCommentAllowsNextAssignment() async throws {
+        for separator in ["\n", "# comment\n"] {
+            let original = "PATH=/old\n: \\\n" + separator + "PATH=/last\n"
+            try await withPATHFixture(original) { file, model in
+                await model.add(path: "/new")
+                model.save()
+                XCTAssertNil(model.errorMessage)
+                XCTAssertEqual(try effectivePATH(of: file), "/last:/new")
+            }
+        }
+    }
+
+    @MainActor func testBackslashBeforeBlankOrCommentAllowsAppendingAtEnd() async throws {
+        for separator in ["\n", "# comment\n"] {
+            let original = ": \\\n" + separator
+            try await withPATHFixture(original) { file, model in
+                let added = await model.add(path: "/new")
+                XCTAssertTrue(added)
+                model.save()
+                XCTAssertEqual(try effectivePATH(of: file), "/new:/system")
+            }
+        }
+    }
+
+    @MainActor func testFailedAdditionLeavesUnfinishedBackslashUnchanged() async throws {
+        let original = ": \\\n"
+        try await withPATHFixture(original) { file, model in
+            let added = await model.add(path: "/new")
+            XCTAssertFalse(added)
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertFalse(model.hasUnsavedChanges)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
+        }
+    }
+
+    @MainActor func testPipeWithStandardErrorDoesNotAcceptNewPath() async throws {
+        let original = ": |&\n  PATH=/piped\n:\n"
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasPrefix(original))
+            XCTAssertEqual(try effectivePATH(of: file), "/new:/piped")
+        }
+    }
+
+    @MainActor func testImportDeduplicatesQuotedBracedDefaults() async throws {
+        try await withPATHFixture(#"PATH="${TOOLS:-/opt}/bin:$PATH""# + "\n") { file, model in
+            let input = #"PATH=${TOOLS:-/opt}/bin"#
+            let preview = model.previewImport(input)
+            XCTAssertTrue(preview.newItems.isEmpty)
+            XCTAssertEqual(preview.unchangedCount, 1)
+            await model.applyImport(input)
+            XCTAssertFalse(model.hasUnsavedChanges)
+            XCTAssertEqual(model.entries.count, 1)
+            XCTAssertEqual(try effectivePATH(of: file), "/opt/bin:/system")
+        }
+    }
+
+    @MainActor func testDiscardCancelsPendingInsertion() async throws {
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let original = "PATH=/keep\n"
+        try await withPATHFixture(original, findInsertionPoint: { lines in
+            started.continuation.yield(())
+            for await _ in resume.stream { break }
+            return ShellLineParser.pathInsertionPoint(in: lines)
+        }) { file, model in
+            defer { resume.continuation.finish() }
+            model.remove(try XCTUnwrap(model.entries.last))
+            let addition = Task { await model.add(path: "/new") }
+            for await _ in started.stream { break }
+            XCTAssertTrue(model.isInsertionPending)
+            model.discard()
+
+            resume.continuation.finish()
+            let added = await addition.value
+            XCTAssertFalse(added)
+            XCTAssertFalse(model.hasUnsavedChanges)
+            XCTAssertEqual(model.entries.map(\.path), ["/keep"])
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
         }
     }
 

@@ -206,8 +206,9 @@ final class PathManagerViewModel {
 
     // MARK: - CRUD
 
-    func add(path: String) async {
-        guard let anchor = await resolveInsertionPoint() else { return }
+    @discardableResult
+    func add(path: String) async -> Bool {
+        guard let anchor = await resolveInsertionPoint() else { return false }
         let field = ShellLineParser.PathAssignment.Field.newPath(path)
         let entry = PathEntry(
             path: field.value,
@@ -222,6 +223,7 @@ final class PathManagerViewModel {
         Task {
             await validateSingleEntry(entry.id)
         }
+        return true
     }
 
     func remove(_ entry: PathEntry) {
@@ -300,7 +302,7 @@ final class PathManagerViewModel {
                 editable.removeAll()
             }
             if let lineNumber = entry.lineNumber, let lines = rawLines[entry.sourceFile] {
-                output += "# " + lines[lineNumber - 1] + "\n"
+                output += lines[lineNumber - 1] + "\n"
             }
         }
         if !editable.isEmpty {
