@@ -20,7 +20,8 @@ struct PathManagerView: View {
                 onDiscard: {
                     viewModel.discard()
                     appState.markSaved(.path)
-                }
+                },
+                canSave: !viewModel.isInsertionPending
             )
         }
         .navigationTitle("PATH Manager")

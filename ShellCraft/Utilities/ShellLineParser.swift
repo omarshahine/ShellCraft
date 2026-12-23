@@ -26,28 +26,53 @@ struct ShellLineParser {
             }
 
             enum ImportIdentity: Hashable {
-                case literal(String)
-                case expression(Field)
+                enum Part: Hashable {
+                    case literal(Character)
+                    case homeDirectory
+                    case variable(String)
+                }
+
+                case parts([Part])
+                case opaque(Field)
             }
 
             var importIdentity: ImportIdentity {
-                if openingQuote == nil && source.hasPrefix("~") { return .expression(self) }
+                var parts: [ImportIdentity.Part] = []
+                var remaining = source[...]
                 var quote = openingQuote
-                var escaped = false
-                for character in source {
-                    if escaped {
-                        escaped = false
-                    } else if character == "\\" && quote != "'" {
-                        escaped = true
+                if quote == nil && remaining.first == "~" {
+                    guard remaining == "~" || remaining.hasPrefix("~/") else { return .opaque(self) }
+                    parts.append(.homeDirectory)
+                    remaining.removeFirst()
+                }
+
+                while let character = remaining.popFirst() {
+                    if character == "\\" && quote != "'", let next = remaining.first {
+                        if quote == nil || "$`\\\"".contains(next) {
+                            remaining.removeFirst()
+                            parts.append(.literal(next))
+                        } else {
+                            parts.append(.literal(character))
+                        }
                     } else if character == "$" && quote != "'" {
-                        return .expression(self)
+                        if let variable = remaining.prefixMatch(of: /^([a-zA-Z_][a-zA-Z0-9_]*)/) {
+                            parts.append(.variable(String(variable.1)))
+                            remaining = remaining[variable.range.upperBound...]
+                        } else if let variable = remaining.prefixMatch(of: /^\{([a-zA-Z_][a-zA-Z0-9_]*)\}/) {
+                            parts.append(.variable(String(variable.1)))
+                            remaining = remaining[variable.range.upperBound...]
+                        } else {
+                            return .opaque(self)
+                        }
                     } else if character == quote {
                         quote = nil
                     } else if quote == nil && (character == "'" || character == "\"") {
                         quote = character
+                    } else {
+                        parts.append(.literal(character))
                     }
                 }
-                return .literal(value)
+                return .parts(parts)
             }
 
             static let inheritedPATH = Self(source: "$PATH", openingQuote: "\"",
@@ -636,6 +661,7 @@ struct ShellLineParser {
         var quote: Character?
         var escaped = false
         var wordStart = true
+        var possibleMultilineContinuation = false
         for (index, character) in zip(line.indices, line) {
             if escaped {
                 escaped = false
@@ -645,17 +671,17 @@ struct ShellLineParser {
                 if character == activeQuote { quote = nil }
             } else if character == "'" || character == "\"" || character == "`" {
                 quote = character
-            } else if character == "#" && wordStart {
+            } else if character == "#" && wordStart && !line[..<index].hasSuffix("(") {
                 return endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces))
             }
             if character == "#", quote != nil,
                endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces)) {
-                // The quote may have started on a previous physical line.
-                return true
+                possibleMultilineContinuation = true
             }
             wordStart = quote == nil && (character.isWhitespace || ";&|()".contains(character))
         }
-        return endsInOperator(line)
+        // An open quote may be a closing quote from a previous physical line.
+        return endsInOperator(line) || (quote != nil && possibleMultilineContinuation)
     }
 
     private static func validShellFragments(_ blocks: [Int: String]) -> Set<Int> {

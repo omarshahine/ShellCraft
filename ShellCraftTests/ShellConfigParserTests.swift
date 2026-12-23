@@ -1493,8 +1493,82 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
+    @MainActor func testImportDeduplicatesEquivalentExpansionsAcrossQuotes() async throws {
+        try await withPATHFixture(#"PATH=$HOME/bin:$PATH"# + "\n") { file, model in
+            await model.add(path: "~/tools")
+            let input = #"PATH="$HOME/bin":${HOME}/bin:~/tools:~/"tools":'$HOME/bin'"#
+            let preview = model.previewImport(input)
+            XCTAssertEqual(preview.newItems, ["$HOME/bin"])
+            XCTAssertEqual(preview.unchangedCount, 4)
+            await model.applyImport(input)
+            XCTAssertEqual(model.entries.map(\.path), ["$HOME/bin", "~/tools", "$HOME/bin"])
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/example/bin:/example/tools:$HOME/bin:/system")
+        }
+    }
+
+    @MainActor func testGlobFlagDoesNotHideContinuedAndList() async throws {
+        let original = """
+        setopt EXTENDED_GLOB
+        [[ -n "$FIXTURE_ROOT"/missing(#qN) ]] &&
+            PATH=/conditional
+        :
+
+        """
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: [
+                "FIXTURE_ROOT": file.deletingLastPathComponent().path
+            ]), "/new:/system")
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasPrefix(original))
+        }
+    }
+
+    @MainActor func testQuotedHashAllowsAdditionAndImport() async throws {
+        let original = #"export X="a | # b""# + "\n"
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
+            await model.applyImport("PATH=/imported")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/new:/imported:/system")
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasPrefix(original))
+        }
+    }
+
+    @MainActor func testSaveWaitsForPendingInsertion() async throws {
+        let original = #"PATH="/keep:/remove:$PATH""# + "\n"
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        try await withPATHFixture(original, findInsertionPoint: { lines in
+            started.continuation.yield(())
+            for await _ in resume.stream { break }
+            return ShellLineParser.pathInsertionPoint(in: lines)
+        }) { file, model in
+            defer { resume.continuation.finish() }
+            model.remove(try XCTUnwrap(model.entries.last))
+            let addition = Task { await model.add(path: "/new") }
+            for await _ in started.stream { break }
+            XCTAssertTrue(model.isInsertionPending)
+            model.save()
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
+
+            resume.continuation.finish()
+            await addition.value
+            XCTAssertFalse(model.isInsertionPending)
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/keep:/new:/system")
+        }
+    }
+
     @MainActor private func withPATHFixture(
         _ original: String,
+        findInsertionPoint: @escaping @Sendable ([String]) async -> Int? = { ShellLineParser.pathInsertionPoint(in: $0) },
         run: (URL, PathManagerViewModel) async throws -> Void
     ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1502,7 +1576,11 @@ final class PathEditorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("zshrc")
         try original.write(to: file, atomically: true, encoding: .utf8)
-        let model = PathManagerViewModel(configFiles: [file.path], backupRoot: root.appendingPathComponent("backups").path)
+        let model = PathManagerViewModel(
+            configFiles: [file.path],
+            backupRoot: root.appendingPathComponent("backups").path,
+            findInsertionPoint: findInsertionPoint
+        )
         model.load()
         try await run(file, model)
     }

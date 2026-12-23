@@ -10,6 +10,7 @@ final class PathManagerViewModel {
     var errorMessage: String? = nil
     var isLoading: Bool = false
     var isValidating: Bool = false
+    var isInsertionPending: Bool { pendingInsertions > 0 }
 
     // MARK: - Internal State
 
@@ -17,12 +18,20 @@ final class PathManagerViewModel {
     private var savedSnapshot: [PathEntry] = []
     private var insertionPoint: Task<Int?, Never>?
     private var editGeneration = UUID()
+    private var pendingInsertions = 0
     private let configFiles: [String]
     private let backupRoot: String
 
-    init(configFiles: [String] = ShellConfigParser.defaultFiles, backupRoot: String = BackupService.backupRoot) {
+    private let findInsertionPoint: @Sendable ([String]) async -> Int?
+
+    init(
+        configFiles: [String] = ShellConfigParser.defaultFiles,
+        backupRoot: String = BackupService.backupRoot,
+        findInsertionPoint: @escaping @Sendable ([String]) async -> Int? = { ShellLineParser.pathInsertionPoint(in: $0) }
+    ) {
         self.configFiles = configFiles
         self.backupRoot = backupRoot
+        self.findInsertionPoint = findInsertionPoint
     }
 
     private var defaultFile: String { configFiles.first ?? "~/.zshrc" }
@@ -63,6 +72,10 @@ final class PathManagerViewModel {
     // MARK: - Save
 
     func save() {
+        guard !isInsertionPending else {
+            errorMessage = "Wait for the PATH entry to be added before saving."
+            return
+        }
         errorMessage = nil
 
         do {
@@ -352,9 +365,11 @@ final class PathManagerViewModel {
     private func resolveInsertionPoint() async -> InsertionPoint? {
         let lines = rawLines[defaultFile] ?? []
         let generation = editGeneration
+        pendingInsertions += 1
+        defer { pendingInsertions -= 1 }
         if insertionPoint == nil {
-            insertionPoint = Task.detached(priority: .userInitiated) {
-                ShellLineParser.pathInsertionPoint(in: lines)
+            insertionPoint = Task.detached(priority: .userInitiated) { [findInsertionPoint] in
+                await findInsertionPoint(lines)
             }
         }
         let lineNumber = await insertionPoint?.value

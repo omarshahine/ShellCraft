@@ -4,6 +4,7 @@ struct SaveBar: View {
     let hasChanges: Bool
     let onSave: () -> Void
     let onDiscard: () -> Void
+    var canSave = true
 
     @State private var confirmsDiscard = false
 
@@ -27,6 +28,7 @@ struct SaveBar: View {
                     onSave()
                 }
                 .keyboardShortcut("s", modifiers: .command)
+                .disabled(!canSave)
                 .buttonStyle(.borderedProminent)
             }
             .padding(.horizontal)
