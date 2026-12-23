@@ -1273,10 +1273,10 @@ final class PathEditorTests: XCTestCase {
                        "# keep second\nfunction sample() {\n    export PATH=\"/inside:$PATH\"\n}\n")
     }
 
-    @MainActor func testAddingDirectoryKeepsDisplayedAndEffectivePATHOrder() throws {
-        for original in ["export PATH=\"/a:$PATH\"\n", "PATH=\"/a:$PATH\"\n"] {
-            try withPATHFixture(original) { file, model in
-                model.add(path: "/b")
+    @MainActor func testAddingDirectoryKeepsDisplayedAndEffectivePATHOrder() async throws {
+        for original in ["export PATH=\"/a:$PATH\" # note &&\n", "PATH=\"/a:$PATH\"\n"] {
+            try await withPATHFixture(original) { file, model in
+                await model.add(path: "/b")
                 XCTAssertEqual(model.entries.map(\.path), ["/a", "/b"])
                 model.save()
                 XCTAssertNil(model.errorMessage)
@@ -1286,8 +1286,8 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testRemovingDirectoryKeepsSurvivorsOnTheirSideOfInheritedPATH() throws {
-        try withPATHFixture("export PATH=\"/a:$PATH:/b\"\n") { file, model in
+    @MainActor func testRemovingDirectoryKeepsSurvivorsOnTheirSideOfInheritedPATH() async throws {
+        try await withPATHFixture("export PATH=\"/a:$PATH:/b\"\n") { file, model in
             model.remove(try XCTUnwrap(model.entries.first))
             model.save()
             XCTAssertNil(model.errorMessage)
@@ -1296,8 +1296,8 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testRemovingDirectoryPreservesMixedQuoting() throws {
-        try withPATHFixture("export PATH='/literal/$USER':/unused:$PATH\n") { file, model in
+    @MainActor func testRemovingDirectoryPreservesMixedQuoting() async throws {
+        try await withPATHFixture("export PATH='/literal/$USER':/unused:$PATH\n") { file, model in
             model.remove(try XCTUnwrap(model.entries.first(where: { $0.path == "/unused" })))
             model.save()
             XCTAssertNil(model.errorMessage)
@@ -1305,19 +1305,19 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testAddedAndImportedVariablesKeepTheirShellMeaning() throws {
-        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
-            model.add(path: "$GOPATH/bin")
-            model.add(path: #"/literal/\$USER"#)
-            model.applyImport("export PATH=\"${TOOLS:-/opt/tools}/bin:$PATH\":'/literal/$HOME'")
+    @MainActor func testAddedAndImportedVariablesKeepTheirShellMeaning() async throws {
+        try await withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            await model.add(path: "$GOPATH/bin")
+            await model.add(path: #"/literal/\$USER"#)
+            await model.applyImport("export PATH=\"${TOOLS:-/opt/tools}/bin:$PATH\":'/literal/$HOME'")
             model.save()
             XCTAssertNil(model.errorMessage)
             XCTAssertEqual(try effectivePATH(of: file), "/a:/go/bin:/literal/$USER:/opt/tools/bin:/literal/$HOME:/system")
         }
     }
 
-    @MainActor func testParameterExpansionStaysInOneFieldWhenEditingNeighbor() throws {
-        try withPATHFixture("export PATH=\"${TOOLS:-${FALLBACK:-/opt/tools}}/bin:/remove:$PATH\"\n") { file, model in
+    @MainActor func testParameterExpansionStaysInOneFieldWhenEditingNeighbor() async throws {
+        try await withPATHFixture("export PATH=\"${TOOLS:-${FALLBACK:-/opt/tools}}/bin:/remove:$PATH\"\n") { file, model in
             XCTAssertEqual(model.entries.map(\.path), ["${TOOLS:-${FALLBACK:-/opt/tools}}/bin", "/remove"])
             model.remove(try XCTUnwrap(model.entries.last))
             model.save()
@@ -1327,7 +1327,7 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testComplexAssignmentsAreVisibleAndStayUntouched() throws {
+    @MainActor func testComplexAssignmentsAreVisibleAndStayUntouched() async throws {
         let complex = [
             #"export PATH="$(printf /tools)/bin:$PATH""#,
             #"export PATH="/semi:$PATH"; :"#,
@@ -1337,7 +1337,7 @@ final class PathEditorTests: XCTestCase {
             #"export PATH="/in:$PATH" </dev/null"#,
         ]
         let original = (complex + [#"export PATH="/remove:$PATH""#, ""]).joined(separator: "\n")
-        try withPATHFixture(original) { file, model in
+        try await withPATHFixture(original) { file, model in
             let rows = model.entries.filter(\.isReadOnly)
             XCTAssertEqual(rows.count, complex.count)
             XCTAssertTrue(rows.first?.path.contains("$(printf /tools)") == true)
@@ -1352,15 +1352,15 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testExportPreservesLiteralDollarAndEmbeddedQuote() throws {
-        try withPATHFixture(#"export PATH="/a\$USER:/a\"b:\$PATH:$PATH""# + "\n") { file, model in
+    @MainActor func testExportPreservesLiteralDollarAndEmbeddedQuote() async throws {
+        try await withPATHFixture(#"export PATH="/a\$USER:/a\"b:\$PATH:$PATH""# + "\n") { file, model in
             try model.exportData().write(to: file, atomically: true, encoding: .utf8)
             XCTAssertEqual(try effectivePATH(of: file), "/a$USER:/a\"b:$PATH:/system")
         }
     }
 
-    @MainActor func testRemovingFinalDirectoryKeepsMeaningfulEmptyComponent() throws {
-        try withPATHFixture("export PATH=\"/a::$PATH\"\n") { file, model in
+    @MainActor func testRemovingFinalDirectoryKeepsMeaningfulEmptyComponent() async throws {
+        try await withPATHFixture("export PATH=\"/a::$PATH\"\n") { file, model in
             model.remove(try XCTUnwrap(model.entries.first))
             model.save()
             XCTAssertNil(model.errorMessage)
@@ -1368,9 +1368,9 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testAddedTildePathExpandsVariablesAndKeepsEscapedDollarsLiteral() throws {
-        try withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
-            model.add(path: #"~/tools/$VERSION/\$USER/bin"#)
+    @MainActor func testAddedTildePathExpandsVariablesAndKeepsEscapedDollarsLiteral() async throws {
+        try await withPATHFixture("export PATH=\"/a:$PATH\"\n") { file, model in
+            await model.add(path: #"~/tools/$VERSION/\$USER/bin"#)
             model.save()
             XCTAssertNil(model.errorMessage)
             XCTAssertEqual(try effectivePATH(of: file, extraEnvironment: ["VERSION": "7"]),
@@ -1378,17 +1378,17 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testExportIncludesComplexAssignmentsVerbatim() throws {
+    @MainActor func testExportCommentsOutComplexAssignments() async throws {
         let complex = #"  export PATH="$(printf /complex):$PATH"; : # preserve spacing"#
-        try withPATHFixture("export PATH=\"/a:$PATH\"\n" + complex + "\n") { file, model in
+        try await withPATHFixture("export PATH=\"/a:$PATH\"\n" + complex + "\n") { file, model in
             let exported = model.exportData()
-            XCTAssertTrue(exported.components(separatedBy: "\n").contains(complex))
+            XCTAssertTrue(exported.components(separatedBy: "\n").contains("# " + complex))
             try exported.write(to: file, atomically: true, encoding: .utf8)
-            XCTAssertEqual(try effectivePATH(of: file), "/complex:/a:/system")
+            XCTAssertEqual(try effectivePATH(of: file), "/a:/system")
         }
     }
 
-    @MainActor func testAdditionUsesLastTopLevelAssignmentBeforeNestedAssignments() throws {
+    @MainActor func testAdditionUsesLastTopLevelAssignmentBeforeNestedAssignments() async throws {
         let original = """
         export PATH="/earlier:$PATH"
         export PATH="/unconditional:$PATH"
@@ -1402,8 +1402,8 @@ final class PathEditorTests: XCTestCase {
         done
 
         """
-        try withPATHFixture(original) { file, model in
-            model.add(path: "/new")
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
             model.save()
             XCTAssertNil(model.errorMessage)
             XCTAssertEqual(try effectivePATH(of: file), "/unconditional:/new:/earlier:/system")
@@ -1412,10 +1412,10 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
-    @MainActor func testAdditionAppendsTopLevelWhenAllAssignmentsAreInBlocks() throws {
+    @MainActor func testAdditionAppendsTopLevelWhenAllAssignmentsAreInBlocks() async throws {
         let original = "if false; then\n    export PATH=\"/conditional:$PATH\"\nfi\n"
-        try withPATHFixture(original) { file, model in
-            model.add(path: "/new")
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
             model.save()
             XCTAssertNil(model.errorMessage)
             XCTAssertEqual(try effectivePATH(of: file), "/new:/system")
@@ -1424,10 +1424,79 @@ final class PathEditorTests: XCTestCase {
         }
     }
 
+    @MainActor func testRemovingLastEditablePathPreservesRepeatedInheritance() async throws {
+        try await withPATHFixture(#"PATH="$PATH:/tools:${PATH}" # keep"# + "\n") { file, model in
+            model.remove(try XCTUnwrap(model.entries.first))
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/system:/system")
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("# keep"))
+        }
+    }
+
+    @MainActor func testImportPreviewMatchesDuplicateMerge() async throws {
+        try await withPATHFixture("") { file, model in
+            let input = #"PATH=/a:"/a":/a"#
+            let preview = model.previewImport(input)
+            XCTAssertEqual(preview.newItems, ["/a"])
+            XCTAssertEqual(preview.unchangedCount, 2)
+            await model.applyImport(input)
+            XCTAssertEqual(model.entries.map(\.path), preview.newItems)
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/a:/system")
+        }
+    }
+
+    @MainActor func testImportDistinguishesLiteralAndExpandingPaths() async throws {
+        try await withPATHFixture("") { file, model in
+            let input = #"PATH='$HOME/bin':"$HOME/bin":"\$HOME/bin""#
+            let preview = model.previewImport(input)
+            XCTAssertEqual(preview.newItems, ["$HOME/bin", "$HOME/bin"])
+            XCTAssertEqual(preview.unchangedCount, 1)
+            await model.applyImport(input)
+            XCTAssertEqual(model.entries.map(\.path), preview.newItems)
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "$HOME/bin:/example/bin:/system")
+        }
+    }
+
+    @MainActor func testAddingAfterEmptyAssignmentKeepsNewPathEffective() async throws {
+        try await withPATHFixture("PATH=/old\nPATH=\n") { file, model in
+            await model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/new")
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "PATH=/old\nPATH=\"/new\"\n")
+        }
+    }
+
+    @MainActor func testContinuedAndListDoesNotAcceptNewPath() async throws {
+        let original = "false && # guard\n\n  PATH=/conditional\n:\n"
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
+            model.save()
+            XCTAssertNil(model.errorMessage)
+            XCTAssertEqual(try effectivePATH(of: file), "/new:/system")
+            XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).hasPrefix(original))
+        }
+    }
+
+    @MainActor func testAdditionRefusesUnfinishedShellCommand() async throws {
+        let original = "false && # incomplete\n"
+        try await withPATHFixture(original) { file, model in
+            await model.add(path: "/new")
+            XCTAssertNotNil(model.errorMessage)
+            XCTAssertFalse(model.hasUnsavedChanges)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
+        }
+    }
+
     @MainActor private func withPATHFixture(
         _ original: String,
-        run: (URL, PathManagerViewModel) throws -> Void
-    ) throws {
+        run: (URL, PathManagerViewModel) async throws -> Void
+    ) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1435,7 +1504,7 @@ final class PathEditorTests: XCTestCase {
         try original.write(to: file, atomically: true, encoding: .utf8)
         let model = PathManagerViewModel(configFiles: [file.path], backupRoot: root.appendingPathComponent("backups").path)
         model.load()
-        try run(file, model)
+        try await run(file, model)
     }
 
     private func effectivePATH(of file: URL, extraEnvironment: [String: String] = [:]) throws -> String {

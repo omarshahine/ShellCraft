@@ -25,6 +25,31 @@ struct ShellLineParser {
                 return value.isEmpty || inheritsPATH ? nil : value
             }
 
+            enum ImportIdentity: Hashable {
+                case literal(String)
+                case expression(Field)
+            }
+
+            var importIdentity: ImportIdentity {
+                if openingQuote == nil && source.hasPrefix("~") { return .expression(self) }
+                var quote = openingQuote
+                var escaped = false
+                for character in source {
+                    if escaped {
+                        escaped = false
+                    } else if character == "\\" && quote != "'" {
+                        escaped = true
+                    } else if character == "$" && quote != "'" {
+                        return .expression(self)
+                    } else if character == quote {
+                        quote = nil
+                    } else if quote == nil && (character == "'" || character == "\"") {
+                        quote = character
+                    }
+                }
+                return .literal(value)
+            }
+
             static let inheritedPATH = Self(source: "$PATH", openingQuote: "\"",
                                             closingQuote: "\"", value: "$PATH")
 
@@ -579,13 +604,58 @@ struct ShellLineParser {
         return nil
     }
 
-    /// A PATH assignment can accept new rows when the shell can compile the
-    /// file through that line without needing a later block terminator.
-    static func topLevelPATHLines(in lines: [String], candidates: Set<Int>) -> Set<Int> {
-        let prefixes = candidates.reduce(into: [Int: String]()) { result, line in
-            result[line] = lines.prefix(line).joined(separator: "\n") + "\n"
+    /// Locate an assignment that can accept new rows, or use the end of the
+    /// file when the last top-level assignment cannot be edited in place.
+    static func pathInsertionPoint(in lines: [String]) -> Int? {
+        let endOfFile = lines.count + 1
+        var prefixes: [Int: String] = [:]
+        var continuesCommand = false
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmed
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { continue }
+            if !continuesCommand, line.prefixMatch(of: pathAssignmentHead) != nil {
+                let lineNumber = index + 1
+                prefixes[lineNumber] = lines.prefix(lineNumber).joined(separator: "\n") + "\n"
+            }
+            continuesCommand = mightContinueCommand(trimmed)
         }
-        return validShellFragments(prefixes)
+        guard !continuesCommand else { return nil }
+        prefixes[endOfFile] = lines.joined(separator: "\n") + "\n"
+        let valid = validShellFragments(prefixes)
+        guard valid.contains(endOfFile) else { return nil }
+        return valid.filter { $0 != endOfFile }.max() ?? endOfFile
+    }
+
+    // A trailing operator can compile at EOF even when the next command
+    // becomes its right-hand side. Ignore operators inside inline comments.
+    private static func mightContinueCommand(_ line: String) -> Bool {
+        func endsInOperator(_ source: String) -> Bool {
+            source.hasSuffix("&&") || source.hasSuffix("|") || source.hasSuffix("\\")
+        }
+
+        var quote: Character?
+        var escaped = false
+        var wordStart = true
+        for (index, character) in zip(line.indices, line) {
+            if escaped {
+                escaped = false
+            } else if character == "\\" && quote != "'" {
+                escaped = true
+            } else if let activeQuote = quote {
+                if character == activeQuote { quote = nil }
+            } else if character == "'" || character == "\"" || character == "`" {
+                quote = character
+            } else if character == "#" && wordStart {
+                return endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces))
+            }
+            if character == "#", quote != nil,
+               endsInOperator(line[..<index].trimmingCharacters(in: .whitespaces)) {
+                // The quote may have started on a previous physical line.
+                return true
+            }
+            wordStart = quote == nil && (character.isWhitespace || ";&|()".contains(character))
+        }
+        return endsInOperator(line)
     }
 
     private static func validShellFragments(_ blocks: [Int: String]) -> Set<Int> {

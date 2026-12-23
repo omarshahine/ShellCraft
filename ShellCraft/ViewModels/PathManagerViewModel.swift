@@ -15,7 +15,8 @@ final class PathManagerViewModel {
 
     private var rawLines: [String: [String]] = [:]
     private var savedSnapshot: [PathEntry] = []
-    private var topLevelLinesInDefaultFile: Set<Int>?
+    private var insertionPoint: Task<Int?, Never>?
+    private var editGeneration = UUID()
     private let configFiles: [String]
     private let backupRoot: String
 
@@ -30,13 +31,15 @@ final class PathManagerViewModel {
 
     func load() {
         isLoading = true
+        insertionPoint?.cancel()
+        insertionPoint = nil
+        editGeneration = UUID()
         errorMessage = nil
 
         do {
             let config = try ShellConfigParser.parse(files: configFiles)
             entries = config.pathEntries
             rawLines = config.rawLines
-            topLevelLinesInDefaultFile = nil
 
             // Assign sequential order based on parse order
             for index in entries.indices {
@@ -120,7 +123,7 @@ final class PathManagerViewModel {
             let lines = rawLines[file] ?? []
             let oldByLine = Dictionary(grouping: originalByFile[file] ?? [], by: \.lineNumber)
             let newByLine = Dictionary(grouping: entriesByFile[file] ?? [], by: \.lineNumber)
-            let assignments = oldByLine.keys.compactMap { $0 }.reduce(into: [Int: ShellLineParser.PathAssignment]()) {
+            let assignments = Set(oldByLine.keys).union(newByLine.keys).compactMap { $0 }.reduce(into: [Int: ShellLineParser.PathAssignment]()) {
                 $0[$1] = ShellLineParser.parsePathAssignment(lines[$1 - 1])
             }
             var modifications: [ShellConfigWriter.Modification] = []
@@ -128,13 +131,23 @@ final class PathManagerViewModel {
                 let oldEntries = oldByLine[anchor] ?? []
                 let newEntries = newByLine[anchor] ?? []
                 guard newEntries.map(\.id) != oldEntries.map(\.id) else { continue }
-                if newEntries.isEmpty && !assignment.fields.contains(where: { $0.value.isEmpty }) {
+                let retainedFields = assignment.fields.filter { $0.editablePath == nil }
+                if newEntries.isEmpty && retainedFields.count <= 1
+                    && !retainedFields.contains(where: { $0.value.isEmpty }) {
                     if assignment.comment.isEmpty {
                         modifications.append(.deleteLine(anchor - 1))
                     } else {
                         let indentation = assignment.prefix.prefix(while: \.isWhitespace)
                         modifications.append(.updateLine(anchor - 1, indentation + assignment.comment.trimmed))
                     }
+                    continue
+                }
+
+                if oldEntries.isEmpty {
+                    // This anchor is an explicit empty assignment.
+                    modifications.append(.updateLine(anchor - 1, assignment.replacingFields(
+                        with: newEntries.map { $0.shellField ?? .newPath($0.path) }
+                    )))
                     continue
                 }
 
@@ -180,7 +193,8 @@ final class PathManagerViewModel {
 
     // MARK: - CRUD
 
-    func add(path: String) {
+    func add(path: String) async {
+        guard let anchor = await resolveInsertionPoint() else { return }
         let field = ShellLineParser.PathAssignment.Field.newPath(path)
         let entry = PathEntry(
             path: field.value,
@@ -188,7 +202,7 @@ final class PathManagerViewModel {
             sourceFile: defaultFile,
             shellField: field
         )
-        insert(entry)
+        insert(entry, at: anchor)
         markDirty()
 
         // Validate the new entry
@@ -253,6 +267,7 @@ final class PathManagerViewModel {
     // MARK: - Discard
 
     func discard() {
+        editGeneration = UUID()
         entries = savedSnapshot
         hasUnsavedChanges = false
     }
@@ -272,7 +287,7 @@ final class PathManagerViewModel {
                 editable.removeAll()
             }
             if let lineNumber = entry.lineNumber, let lines = rawLines[entry.sourceFile] {
-                output += lines[lineNumber - 1] + "\n"
+                output += "# " + lines[lineNumber - 1] + "\n"
             }
         }
         if !editable.isEmpty {
@@ -283,9 +298,8 @@ final class PathManagerViewModel {
 
     func previewImport(_ content: String) -> ImportPreview {
         let assignments = parsePathAssignments(from: content)
-        let existingPaths = Set(entries.map(\.path))
-        let imported = assignments.flatMap { $0.fields.compactMap(\.editablePath) }
-        let newItems = imported.filter { !existingPaths.contains($0) }
+        let imported = assignments.flatMap(\.fields).filter { $0.editablePath != nil }
+        let newItems = newImportFields(imported).compactMap(\.editablePath)
         let skippedComplex = assignments.contains { $0.readOnlyExpression != nil }
 
         return ImportPreview(
@@ -299,22 +313,29 @@ final class PathManagerViewModel {
         )
     }
 
-    func applyImport(_ content: String) {
+    func applyImport(_ content: String) async {
         let imported = parsePathAssignments(from: content).flatMap(\.fields)
-        let originalCount = entries.count
-        var existingPaths = Set(entries.map(\.path))
-        for field in imported {
-            guard let path = field.editablePath, existingPaths.insert(path).inserted else { continue }
-            let entry = PathEntry(path: path, order: entries.count, sourceFile: defaultFile, shellField: field)
-            insert(entry)
+        guard !newImportFields(imported).isEmpty, let anchor = await resolveInsertionPoint() else { return }
+        let additions = newImportFields(imported)
+        guard !additions.isEmpty else { return }
+        for field in additions {
+            let entry = PathEntry(path: field.value, order: entries.count, sourceFile: defaultFile, shellField: field)
+            insert(entry, at: anchor)
         }
-
-        guard entries.count != originalCount else { return }
         markDirty()
 
         Task {
             await validatePaths()
         }
+    }
+
+    private func newImportFields(
+        _ fields: [ShellLineParser.PathAssignment.Field]
+    ) -> [ShellLineParser.PathAssignment.Field] {
+        var existing = Set(entries.filter { !$0.isReadOnly }.map {
+            ($0.shellField ?? .newPath($0.path)).importIdentity
+        })
+        return fields.filter { $0.editablePath != nil && existing.insert($0.importIdentity).inserted }
     }
 
     private func parsePathAssignments(from content: String) -> [ShellLineParser.PathAssignment] {
@@ -323,23 +344,40 @@ final class PathManagerViewModel {
 
     // MARK: - Private
 
-    private func insert(_ newEntry: PathEntry) {
-        var entry = newEntry
-        let fileEntries = savedSnapshot.filter { $0.sourceFile == entry.sourceFile }
-        if topLevelLinesInDefaultFile == nil {
-            let candidates = Set(fileEntries.compactMap(\.lineNumber))
-            topLevelLinesInDefaultFile = ShellLineParser.topLevelPATHLines(
-                in: rawLines[entry.sourceFile] ?? [], candidates: candidates
-            )
-        }
+    private enum InsertionPoint {
+        case line(Int)
+        case endOfFile
+    }
 
-        let topLevel = topLevelLinesInDefaultFile ?? []
-        let lastTopLevel = fileEntries.last { row in
-            row.lineNumber.map(topLevel.contains) ?? false
+    private func resolveInsertionPoint() async -> InsertionPoint? {
+        let lines = rawLines[defaultFile] ?? []
+        let generation = editGeneration
+        if insertionPoint == nil {
+            insertionPoint = Task.detached(priority: .userInitiated) {
+                ShellLineParser.pathInsertionPoint(in: lines)
+            }
         }
+        let lineNumber = await insertionPoint?.value
+        guard generation == editGeneration else { return nil }
+        guard let lineNumber else {
+            errorMessage = "Could not find a safe place to add a PATH entry. The file was left unchanged."
+            return nil
+        }
+        guard lines.indices.contains(lineNumber - 1),
+              let assignment = ShellLineParser.parsePathAssignment(lines[lineNumber - 1]),
+              assignment.readOnlyExpression == nil else { return .endOfFile }
+        if assignment.fields.contains(where: { $0.editablePath != nil })
+            || (assignment.fields.count == 1 && assignment.fields[0].value.isEmpty) {
+            return .line(lineNumber)
+        }
+        return .endOfFile
+    }
+
+    private func insert(_ newEntry: PathEntry, at anchor: InsertionPoint) {
+        var entry = newEntry
         let nextStartupIndex = entries.firstIndex { $0.sourceFile == configFiles.dropFirst().first }
         let index: Int
-        if let anchor = lastTopLevel, !anchor.isReadOnly, let line = anchor.lineNumber {
+        if case .line(let line) = anchor {
             entry.lineNumber = line
             index = entries.lastIndex { $0.sourceFile == entry.sourceFile && $0.lineNumber == line }
                 .map { $0 + 1 }

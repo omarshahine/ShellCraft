@@ -62,8 +62,9 @@ struct PathManagerView: View {
                 preview: preview,
                 onConfirm: {
                     if let content = pendingImportContent {
-                        viewModel.applyImport(content)
-                        appState.markUnsaved(.path)
+                        Task {
+                            await viewModel.applyImport(content)
+                        }
                     }
                     importPreview = nil
                     pendingImportContent = nil
@@ -232,10 +233,11 @@ struct PathManagerView: View {
     private func addPath() {
         let path = newPathText.trimmed
         guard !path.isEmpty else { return }
-        viewModel.add(path: path)
-        appState.markUnsaved(.path)
         newPathText = ""
         showingAddSheet = false
+        Task {
+            await viewModel.add(path: path)
+        }
     }
 
     // MARK: - Import / Export
